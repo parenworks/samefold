@@ -30,6 +30,12 @@ plan, a finished plan's slot, and a position as (PEER . POSITION). Later saves
 never survive a crash that earlier ones do not. A plan, or finishing one, is safe
 on disk before this returns. The rest may wait for MAKE-DURABLE."))
 (defgeneric make-durable (store))
+(defgeneric make-files-durable (store)
+  (:documentation "Wait until every file step taken so far would survive a loss of power."))
+
+(defvar *in-group* nil
+  "True while many files are handled together. The steps then do not wait for the
+disk one by one: the group calls MAKE-FILES-DURABLE and MAKE-DURABLE itself.")
 
 (defstruct (plan (:copier nil))
   "What an unfinished change was going to do. EXPECTED is the hash being replaced."
@@ -124,8 +130,10 @@ old content into the slot, so the old content is never without a place."
     (flet ((finish () (save-entry replica entry slot) t)
            (abandon () (save-record store :done slot) nil))
       (cond ((and (entry-hash entry) (equal held (entry-hash entry)))
-             ;; Forget the plan first. An empty slot with a plan means it finished.
+             ;; Forget the plan first, and be sure of it even within a group. An
+             ;; empty slot with a plan would mean that it finished.
              (abandon)
+             (make-durable store)
              (drop-slot store slot)
              nil)
             ((and held (equal held expected))
@@ -163,13 +171,13 @@ file first."
         when (and content (equal hash (hash-content content))) return content))
 
 (defun receive (replica theirs fetch)
-  "Take account of THEIRS, a version from another device. FETCH returns the
-content for a hash, or NIL. Return true once nothing more needs doing. NIL means
+  "Take account of THEIRS, a version from another device. FETCH takes a
+list of hashes and returns their contents, or NIL for any it cannot get. Return true once nothing more needs doing. NIL means
 try again later: the content was not available or the file kept changing."
   (flet ((get-content (hash)
            (when hash
              (or (content-of replica hash)
-                 (let ((content (funcall fetch hash)))
+                 (let ((content (first (funcall fetch (list hash)))))
                    (and content (equal hash (hash-content content)) content))))))
     (loop repeat 3 do
       (let* ((name (entry-name theirs)) (mine (notice replica name))
@@ -198,10 +206,65 @@ try again later: the content was not available or the file kept changing."
                                          (and content
                                               (or (eq winner mine) (get-content (entry-hash winner)))
                                               (receive replica (conflict-copy loser)
-                                                       (constantly content)))))))
+                                                       (constantly (list content))))))))
                        (unless copied (return nil))
                        (when (entry-hash loser) (tell replica :conflict name))
                        (when (become (joined winner loser)) (return t)))))))))))
+
+(defparameter *group-files* 256)
+(defparameter *window* 32 "Contents asked for at once.")
+
+(defun new-here-p (replica theirs)
+  (and (entry-hash theirs) (null (entry-for replica (entry-name theirs)))))
+
+(defun receive-group (replica entries fetch)
+  "Bring in ENTRIES that are all new here, waiting for the disk a few times in all
+and not a few times each. Return the ones that still need RECEIVE."
+  (let ((store (replica-store replica)) (plans '()) (left '()) (*in-group* t))
+    (loop while entries
+          for some = (loop repeat *window* while entries collect (pop entries))
+          do (let* ((new (remove-if (lambda (entry) (notice replica (entry-name entry))) some))
+                    (contents (loop for entry in new collect (content-of replica (entry-hash entry))))
+                    (wanted (loop for entry in new for content in contents
+                                  unless content collect (entry-hash entry)))
+                    (fetched (and wanted (funcall fetch wanted))))
+               (setf left (append (set-difference some new) left))
+               (loop for entry in new for local in contents
+                     for content = (or local (pop fetched))
+                     do (cond ((and content (or local (equal (entry-hash entry) (hash-content content))))
+                               (let ((slot (new-slot)))
+                                 (put-slot store slot content (entry-time entry))
+                                 (push (make-plan :slot slot :entry entry) plans)))
+                              (t (push entry left))))))
+    (when plans
+      ;; The contents first, then the plans, then the files, then that it is done.
+      ;; Each has to be safe before the next begins.
+      (make-files-durable store)
+      (dolist (plan plans) (save-record store :plan plan))
+      (make-durable store)
+      (dolist (plan plans) (place store (plan-slot plan) (entry-name (plan-entry plan))))
+      (make-files-durable store)
+      (dolist (plan plans)
+        (cond ((settle replica plan) (tell replica :received (entry-name (plan-entry plan))))
+              (t (push (plan-entry plan) left))))
+      (make-durable store))
+    left))
+
+(defun receive-new (replica changes fetch)
+  "Bring in what is new here, in groups. Return the changes that are left."
+  (let ((left '()) (group '()))
+    (flet ((flush ()
+             (setf left (append (if (rest group) (receive-group replica (reverse group) fetch) group) left)
+                   group '())))
+      (dolist (entry changes)
+        (cond ((new-here-p replica entry)
+               (push entry group)
+               (when (= (length group) *group-files*) (flush)))
+              (t (push entry left))))
+      (flush))
+    (let ((order (make-hash-table :test #'eq)))
+      (loop for entry in changes for i from 0 do (setf (gethash entry order) i))
+      (sort left #'< :key (lambda (entry) (gethash entry order))))))
 
 (defun changes-since (replica position)
   "Entries that changed after POSITION, oldest first, and the position to use next
@@ -219,11 +282,16 @@ time. A position is NIL or (ID . NUMBER), and means nothing to a different recor
 (define-condition many-deletions (samefold-error) ((count :initarg :count :reader deletion-count)))
 
 (defun check-deletions (replica changes)
-  "Refuse CHANGES that would delete ten files or more and over half of the folder."
-  (let ((live (loop for entry being the hash-values of (entries replica) count (entry-hash entry)))
+  "Refuse CHANGES that would delete ten files or more and over half of the folder.
+A file that has only moved is not counted: its content is in CHANGES under a new name."
+  (let* ((arriving (let ((hashes (make-hash-table :test #'equal)))
+                    (dolist (entry changes hashes)
+                      (when (entry-hash entry) (setf (gethash (entry-hash entry) hashes) t)))))
+        (live (loop for entry being the hash-values of (entries replica) count (entry-hash entry)))
         (gone (loop for theirs in changes
                     for mine = (entry-for replica (entry-name theirs))
                     count (and mine (entry-hash mine) (null (entry-hash theirs))
+                               (not (gethash (entry-hash mine) arriving))
                                (eq :after (compare-edits (entry-edits theirs) (entry-edits mine)))))))
     (when (and (>= gone 10) (> (* 2 gone) live))
       (error 'many-deletions :count gone
@@ -239,8 +307,13 @@ position. The position moves on only when every change has been dealt with."
       (unless (safe-name-p (entry-name entry))
         (refuse 'bad-message "The other device sent a file name that is not allowed.")))
     (unless allow-deletions (check-deletions replica changes))
-    (let ((complete t))
-      (dolist (entry changes) (unless (receive replica entry fetch) (setf complete nil)))
+    ;; A file cannot take the place of a folder, or a folder of a file, until the
+    ;; old one has gone. So go round again for as long as that helps.
+    (let* ((waiting (loop for before = nil then waiting
+                          for waiting = (receive-new replica changes fetch) then (remove-if (lambda (entry) (receive replica entry fetch)) waiting)
+                          until (or (null waiting) (and before (= (length before) (length waiting))))
+                          finally (return waiting)))
+           (complete (null waiting)))
       (when complete
         (save-record (replica-store replica) :position (cons peer position))
         (setf (gethash peer (positions replica)) position))

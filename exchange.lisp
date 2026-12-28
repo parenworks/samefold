@@ -38,23 +38,38 @@
         finally (unless (<= 1 (length id) 64) (refuse 'bad-message "A record with no ID."))
                 (return (values entries (cons id number)))))
 
-(defun fetch-content (link hash)
-  "The content for HASH, or NIL if the other device no longer has it."
-  (let ((content nil) (at 0))
-    (loop
-      (send-value link +want+ (list hash at))
-      (destructuring-bind (found size part)
-          (check-shape (receive-value link +block+) 'integer 'integer 'octets)
-        (when (zerop found) (return nil))
-        (unless content
-          (when (> size *largest-file*) (refuse 'bad-message "A file larger than allowed."))
-          (setf content (make-array size :element-type '(unsigned-byte 8))))
-        (when (or (/= size (length content)) (> (+ at (length part)) size)
-                  (and (zerop (length part)) (< at size)))
-          (refuse 'bad-message "A block that does not fit its file."))
-        (replace content part :start1 at)
-        (incf at (length part))
-        (when (= at size) (return content))))))
+(defparameter *blocks-ahead* 8 "Blocks of one large file asked for at once.")
+
+(defun fetch-contents (link hashes)
+  "The content for each of HASHES, or NIL where the other device no longer has it.
+Every first block is asked for before any is read, so a slow connection waits once
+for all of them. The other device answers in the order it was asked."
+  (let ((sizes '()) (contents '()))
+    (flet ((ask (hash at) (send-value link +want+ (list hash at)))
+           (next-block (hash at)
+             (destructuring-bind (found size part)
+                 (check-shape (receive-value link +block+) 'integer 'integer 'octets)
+               (unless (or (zerop found)
+                           (and (<= (+ at (length part)) size)
+                                (= (length part) (min *block-size* (- size at)))))
+                 (refuse 'bad-message "A block that does not fit its file, ~A." hash))
+               (values (and (plusp found) part) size))))
+      (dolist (hash hashes) (ask hash 0))
+      (dolist (hash hashes)
+        (multiple-value-bind (part size) (next-block hash 0) (push part contents) (push size sizes)))
+      (loop for hash in hashes for first in (nreverse contents) for size in (nreverse sizes)
+            collect
+            (cond ((or (null first) (= (length first) size)) first)
+                  ((> size *largest-file*) (refuse 'bad-message "A file larger than allowed."))
+                  (t (let ((content (replace (make-array size :element-type '(unsigned-byte 8)) first))
+                           (asked *block-size*) (read *block-size*) (whole t))
+                       (loop while (< read size)
+                             do (loop while (and (< asked size) (< (- asked read) (* *blocks-ahead* *block-size*)))
+                                      do (ask hash asked) (incf asked *block-size*))
+                                (multiple-value-bind (part now) (next-block hash read)
+                                  (if (and part (= now size)) (replace content part :start1 read) (setf whole nil)))
+                                (incf read *block-size*))
+                       (and whole content))))))))
 
 (defun answer (link replica)
   "Answer the other device until it says it is this one's turn."
@@ -85,7 +100,7 @@
   (let ((peer (id-string (link-peer link))) (complete nil))
     (flet ((bring-in ()
              (setf complete (pull replica peer (lambda (position) (ask-changes link position))
-                                  (lambda (hash) (fetch-content link hash))
+                                  (lambda (hashes) (fetch-contents link hashes))
                                   :allow-deletions allow-deletions))
              (send-value link +your-turn+ '())))
       (cond ((link-initiator-p link) (bring-in) (answer link replica))

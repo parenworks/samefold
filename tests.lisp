@@ -377,3 +377,70 @@
                  (unwind-protect (finishes (open-replica disk)) (close-disk disk))))
       (is (equal '(t t) (together a b)))
       (is (equal (shown "one") (shown "two"))))))
+
+;;; ------------------------------------------------------------ faults reported in other programs
+
+;;; Each of these is an open report about Syncthing. The number is its issue.
+
+(defun rounds (a b &optional (count 2)) (loop repeat count do (together a b)))
+
+(test a-name-that-turns-from-a-file-into-a-folder-and-back ; 10414
+  (with-folders (a b)
+    (put "one" "thing" "a file") (together a b)
+    (delete-file (file "one" "thing")) (put "one" "thing/inside.txt" "in a folder")
+    (is (equal '(t t) (together a b)) "in one meeting")
+    (is (equal (shown "one") (shown "two")))
+    (is (assoc "thing/inside.txt" (shown "two") :test #'equal))
+    (uiop:delete-directory-tree (file "one" "thing/") :validate t) (put "one" "thing" "a file again")
+    (is (equal '(t t) (together a b)))
+    (is (equal "a file again" (cdr (assoc "thing" (shown "two") :test #'equal))))
+    (delete-file (file "one" "thing"))
+    (is (equal '(t t) (together a b)))
+    (is (= 2 (length (shown "two"))) "and it does not come back")))
+
+(test a-renamed-folder-is-not-sent-again ; 9230
+  (with-folders (a b)
+    (dotimes (i 12) (put "one" (format nil "old name/~D.txt" i) (format nil "content ~D" i)))
+    (together a b)
+    (rename-file (file "one" "old name/") (file "one" "new name/"))
+    (let ((sent 0) (fetch (fdefinition 'samefold::fetch-contents)))
+      (with-broken (samefold::fetch-contents (lambda (link hashes) (incf sent (length hashes)) (funcall fetch link hashes)))
+        (is (equal '(t t) (together a b))))
+      (is (zerop sent) "~D files were sent" sent))
+    (is (equal (shown "one") (shown "two")))
+    (is (not (probe-file (file "two" "old name/"))))))
+
+(test names-with-pattern-characters ; 2606
+  (with-folders (a b)
+    (dolist (name '("[a-].txt" "*.org" "what?.txt" "{x,y}" "back`tick $HOME ;.txt" "-rf")) (put "one" name name))
+    (rounds a b)
+    (is (= 8 (length (shown "two"))))
+    (put "one" "*.org" "changed") (delete-file (file "one" "\\[a-].txt"))
+    (rounds a b)
+    (is (equal (shown "one") (shown "two")))
+    (is (= 7 (length (shown "two"))))))
+
+(test deleted-files-stay-deleted ; 9982
+  (with-folders (a b)
+    (dotimes (i 15)
+      (put "one" "again.txt" (format nil "~D" i)) (put "two" "deep/again.txt" (format nil "~D" i))
+      (together a b)
+      (delete-file (file "one" "again.txt")) (delete-file (file (if (evenp i) "one" "two") "deep/again.txt"))
+      (rounds a b)
+      (is (= 2 (length (shown "one")) (length (shown "two")))))))
+
+(test a-file-that-cannot-be-replaced-is-left-alone ; 10989, 10950
+  (with-folders (a b)
+    (together a b)
+    (put "one" "first.txt" "newer")
+    (with-broken (samefold::move (lambda (&rest arguments)
+                                   (declare (ignore arguments)) (samefold::refuse 'samefold-error "Not today.")))
+      (is (typep (second (together a b)) 'samefold-error)))
+    (is (equal "1" (cdr (assoc "first.txt" (shown "two") :test #'equal))) "the old version is still there")
+    (rounds a b)
+    (is (equal "newer" (cdr (assoc "first.txt" (shown "one") :test #'equal))) "and it was not taken for a deletion")
+    (is (equal (shown "one") (shown "two")))))
+
+(test devices-that-only-meet-through-another-agree ; 11011
+  (loop for seed from 1 to 3000 do (samefold/simulator:simulate seed :devices 3 :steps (+ 10 (mod seed 60)) :chain t))
+  (pass))

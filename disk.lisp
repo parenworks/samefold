@@ -65,13 +65,13 @@
       (if (= end (length content)) content (subseq content 0 end)))))
 
 (defun write-file (path content &key (mode #o644))
-  "Write a new file and wait until it is safe on the disk."
+  "Write a new file. Unless it is one of a group, wait until it is safe on the disk."
   (let ((fd (sb-posix:open path (logior sb-posix:o-wronly sb-posix:o-creat sb-posix:o-excl) mode)))
     (with-open-stream (out (sb-sys:make-fd-stream fd :output t :element-type '(unsigned-byte 8)
                                                      :buffering :full))
       (write-sequence content out)
       (finish-output out)
-      (sb-posix:fsync fd))))
+      (unless *in-group* (sb-posix:fsync fd)))))
 
 ;;; ------------------------------------------------------------ opening
 
@@ -183,7 +183,13 @@ plugged in, an empty folder must not look like one where everything was deleted.
                         (and done (list done))
                         (and position (destructuring-bind (peer id . number) position (list peer id number))))))
    (record-stream disk))
-  (when (or plan done) (make-durable disk)))
+  (when (and (or plan done) (not *in-group*)) (make-durable disk)))
+
+(sb-alien:define-alien-routine ("syncfs" %syncfs) sb-alien:int (fd sb-alien:int))
+
+(defmethod make-files-durable ((disk disk))
+  (unless (zerop (%syncfs (lock disk)))
+    (refuse 'samefold-error "The disk could not save: ~A" (sb-int:strerror (sb-alien:get-errno)))))
 
 ;;; ------------------------------------------------------------ files
 
@@ -274,7 +280,7 @@ way, such as a file or a link that could lead outside."
   (loop for end = (position #\/ name) then (position #\/ name :start (1+ end))
         while end
         do (let* ((path (concatenate 'string base (subseq name 0 end))) (status (file-status path)))
-             (cond ((null status) (sb-posix:mkdir path #o755) (sync-path (parent path)))
+             (cond ((null status) (sb-posix:mkdir path #o755) (unless *in-group* (sync-path (parent path))))
                    ((not (eq (kind status) :folder)) (return nil))))
         finally (return t)))
 
@@ -290,8 +296,9 @@ way, such as a file or a link that could lead outside."
 
 (defun sync-both (disk name)
   (remhash name (hashes disk))
-  (sync-path (parent (path-of disk name)))
-  (sync-path (private disk "slots/")))
+  (unless *in-group*
+    (sync-path (parent (path-of disk name)))
+    (sync-path (private disk "slots/"))))
 
 (defmethod place ((disk disk) slot name)
   (when (and (make-parents disk name)

@@ -14,7 +14,7 @@
   (:use #:cl #:samefold)
   (:import-from #:samefold #:entry-name #:entry-hash #:hash-content
                 #:visible-names #:visible-hash #:visible-content #:put-slot #:slots #:slot-hash
-                #:drop-slot #:keep-slot #:place #:swap #:take #:load-record #:save-record #:make-durable
+                #:drop-slot #:keep-slot #:place #:swap #:take #:load-record #:save-record #:make-durable #:make-files-durable #:*in-group*
                 #:plan-slot #:open-replica #:scan #:pull #:changes-since #:entries)
   (:export #:simulate #:simulation-failed))
 (in-package #:samefold/simulator)
@@ -50,11 +50,13 @@
    (plans :initform '() :accessor plans)
    (saved-positions :initform '() :accessor saved-positions)
    (unsaved :initform '() :accessor unsaved :documentation "Saves that a crash may lose, newest first.")
+   (undo :initform '() :accessor undo
+         :documentation "How to take back the file steps that a loss of power may undo, newest first.")
    (replica :initform nil :accessor replica)))
 
 ;;; People
 
-(defparameter *names* '("a.txt" "b.org" "photos/c.png"))
+(defparameter *names* '("a.txt" "b.org" "photos/c.png" "d.txt" "e.txt"))
 
 (defun person-acts (machine)
   (let* ((files (files machine))
@@ -62,6 +64,9 @@
          (name (if (and visible (chance 60)) (pick (sort visible #'string<)) (pick *names*)))
          (old (car (gethash name files))))
     (incf (clock machine) (random 50 *random*))
+    ;; A person's own unsaved work is not ours to answer for, so after this only a
+    ;; stop of the program is simulated, until the disk has caught up.
+    (setf (undo machine) '())
     (when old (setf (gethash (text old) *superseded*) t))
     (cond ((and old (chance 30))
            (remhash name files)
@@ -89,7 +94,14 @@
 (define-step visible-hash (m name)
   (let ((file (gethash name (files m)))) (and file (values (hash-content (car file)) (cdr file)))))
 (define-step visible-content (m name) (car (gethash name (files m))))
-(define-step put-slot (m slot content time) (setf (gethash slot (slot-table m)) (cons content time)))
+(defun may-undo (machine function) (when *in-group* (push function (undo machine))))
+(define-step make-files-durable (m) (setf (undo m) '()))
+(define-step put-slot (m slot content time)
+  (setf (gethash slot (slot-table m)) (cons content time))
+  (may-undo m (lambda ()
+                (if (chance 50)
+                    (remhash slot (slot-table m))
+                    (setf (gethash slot (slot-table m)) (cons (bytes "half a fi") time))))))
 (define-step slots (m) (loop for slot being the hash-keys of (slot-table m) collect slot))
 (define-step slot-hash (m slot)
   (let ((file (gethash slot (slot-table m)))) (and file (hash-content (car file)))))
@@ -101,6 +113,9 @@
   (unless (gethash name (files m))
     (setf (gethash name (files m)) (gethash slot (slot-table m)))
     (remhash slot (slot-table m))
+    (may-undo m (lambda ()
+                  (setf (gethash slot (slot-table m)) (gethash name (files m)))
+                  (remhash name (files m))))
     t))
 (define-step swap (m slot name)
   (when (gethash name (files m))
@@ -128,13 +143,17 @@
                   (acons (car position) (cdr position)
                          (remove (car position) (saved-positions m) :key #'car :test #'equal)))))
         (unsaved m))
-  (when (or plan done) (commit m)))
+  (when (and (or plan done) (not *in-group*)) (commit m)))
 
 (defun crash (machine)
   "Stop the program. Of the saves that were not yet safe, only the older ones may survive."
   (setf (replica machine) nil
         (unsaved machine) (nthcdr (random (1+ (length (unsaved machine))) *random*) (unsaved machine)))
-  (commit machine))
+  (commit machine)
+  (when (and (undo machine) (chance 60))
+    (story "~A: and the power fails" (id machine))
+    (loop repeat (random (1+ (length (undo machine))) *random*) do (funcall (pop (undo machine)))))
+  (setf (undo machine) '()))
 
 ;;; A run
 
@@ -154,19 +173,19 @@
     (flet ((unreliable () (when (and *trouble* (chance 6)) (story "connection lost") (error 'cut-off))))
       (pull mine (id there)
             (lambda (position) (unreliable) (scan theirs) (changes-since theirs position))
-            (lambda (hash) (unreliable) (samefold::content-of theirs hash))
+            (lambda (hashes) (loop for hash in hashes do (unreliable) collect (samefold::content-of theirs hash)))
             :allow-deletions t))))
 
 (defun lose-record (machine)
   "The device forgets everything it recorded, but its files are still there."
   (story "~A: loses its record" (id machine))
   (clrhash (saved machine))
-  (setf (plans machine) '() (saved-positions machine) '() (unsaved machine) '() (replica machine) nil
+  (setf (plans machine) '() (saved-positions machine) '() (unsaved machine) '() (undo machine) '() (replica machine) nil
         (id machine) (format nil "~A'" (id machine)))
   (clrhash (slot-table machine)))
 
-(defun simulate (seed &key (devices 3) (steps 40))
-  "Run one story. Return how many files, conflict copies and stops it had, or
+(defun simulate (seed &key (devices 3) (steps 40) chain)
+  "Run one story. In a CHAIN each device only ever meets its neighbours. Return how many files, conflict copies and stops it had, or
 signal SIMULATION-FAILED."
   (let* ((*random* (sb-ext:seed-random-state seed)) (samefold::*slot-names* (lambda () (format nil "~36R" (random (expt 36 20) *random*))))
          (*story* '()) (*counter* 0) (*trouble* t) (stops 0)
@@ -174,7 +193,11 @@ signal SIMULATION-FAILED."
          (machines (loop for i below devices
                          collect (make-instance 'machine :id (string (code-char (+ 65 i)))
                                                          :clock (+ 1000 (random 400 *random*))))))
-    (flet ((fail (control &rest arguments)
+    (flet ((others (here)
+             (let ((at (position here machines)))
+               (loop for there in machines for i from 0
+                     when (if chain (= 1 (abs (- i at))) (/= i at)) collect there)))
+           (fail (control &rest arguments)
              (error 'simulation-failed :seed seed :problem (apply #'format nil control arguments)
                                        :story (reverse *story*)))
            (attempt (here there)
@@ -183,7 +206,7 @@ signal SIMULATION-FAILED."
                ;; Either program may have stopped. Restarting the other one too is harmless.
                (stopped () (incf stops) (crash here) (crash there)))))
       (loop repeat steps
-            for here = (pick machines) for there = (pick (remove here machines))
+            for here = (pick machines) for there = (pick (others here))
             do (cond ((chance 45) (person-acts here))
                      ((and (chance 3) (null (plans here))) (lose-record here))
                      (t (when (chance 5) (setf (clock here) (random 3000 *random*)))
@@ -192,7 +215,7 @@ signal SIMULATION-FAILED."
       (setf *trouble* nil)
       (loop repeat (* 4 devices)
             do (dolist (here machines)
-                 (dolist (there (remove here machines))
+                 (dolist (there (others here))
                    (unless (meet here there) (fail "~A could not finish with ~A" (id here) (id there))))))
       (let ((shown (visible (first machines))))
         (dolist (machine (rest machines))
