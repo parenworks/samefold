@@ -1,0 +1,4 @@
+#!/bin/sh
+# Open the clickable design for the Samefold desktop app. It is not connected to anything.
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=0 exec "$(command -v qml6 || command -v qml)" "$here/mockup/Main.qml" -- "$@"

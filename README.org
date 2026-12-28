@@ -14,8 +14,8 @@ folder the same on two Linux computers. It has only been tried with test files.
 
 * Licence
 
-AGPL-3.0-or-later. See [[file:LICENSE][LICENSE]]. The Manrope font in =site/fonts/= is under the SIL Open
-Font License.
+AGPL-3.0-or-later. See [[file:LICENSE][LICENSE]]. The Manrope, Space Grotesk and IBM Plex Mono fonts are
+under the SIL Open Font License, with their licences beside them.
 
 * Try it
 
@@ -41,6 +41,12 @@ bin/samefold watch ADDRESS            # on the second, until Ctrl-C
 
 Each computer shares one folder for now. It listens only on the address you give, and
 closes the connection to a device you have not approved.
+
+* Desktop design
+
+=desktop/samefold-mockup= opens a clickable design for the desktop app, with invented
+folders and devices. It is not connected to Samefold and cannot touch any files. It
+needs Qt 6 with Qt Quick. The layout, icons and buttons come from [[https://github.com/parenworks/hypomnema][Hypomnema]].
 
 * Tests
 
