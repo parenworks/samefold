@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Build the background program, put it in ~/.local/bin, and keep it running: now, after
+# a failure, and at each login. Run it again to update. Nothing else on the computer changes.
+#
+# With --desktop, build and install the desktop app too. That needs Qt 6 and CMake.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+bin/build
+if [[ ${1:-} == --desktop ]]; then
+  desktop/bin/build > desktop/build.log 2>&1 || { tail -20 desktop/build.log >&2; exit 1; }
+  rm -f desktop/build.log
+  cmake --install desktop/build --prefix "$HOME/.local" > /dev/null
+  echo "Installed the desktop app"
+fi
+mkdir -p ~/.local/bin ~/.local/share/systemd/user
+install -m 755 build/samefold ~/.local/bin/samefold
+sed "s#@CMAKE_INSTALL_PREFIX@#$HOME/.local#" desktop/share/samefold.service.in > ~/.local/share/systemd/user/samefold.service
+systemctl --user daemon-reload
+systemctl --user enable samefold 2> /dev/null
+systemctl --user restart samefold
+for _ in {1..50}; do ~/.local/bin/samefold status > /dev/null 2>&1 && break; sleep .2; done
+~/.local/bin/samefold status

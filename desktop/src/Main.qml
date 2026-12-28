@@ -66,7 +66,7 @@ ApplicationWindow {
             ready = true
             if (!folders.length && !devices.length) welcome.open()
         }
-        if (page === "file") refreshFile.restart()
+        if (page === "file" || page === "rules") refreshFile.restart()
     }
     Connections { target: samefold; function onStateChanged() { win.take() } }
 
@@ -79,18 +79,19 @@ ApplicationWindow {
 
     // ------------------------------------------------------------ what is shown
 
-    property string page: "home"        // home, folder, device or file
+    property string page: "home"        // home, folder, rules, device or file
     property string subject: ""         // the ID of the folder or device, or of the file's folder
     property string file: ""
     property string filter: "all"       // all, conflict or removed
     property var detail: null           // everything about the file that is shown
+    property var rules: null            // what the folder leaves out
     readonly property var folder: folders.find(f => f.id === subject) ?? null
     readonly property var device: devices.find(d => d.id === subject) ?? null
     readonly property int connected: devices.filter(d => d.on).length
     readonly property int waiting: devices.reduce((sum, d) => sum + d.waiting, 0)
     readonly property int needed: conflicts.length + offers.length + folders.reduce((sum, f) => sum + f.held.length + (f.problem ? 1 : 0), 0)
     readonly property bool settled: connected > 0 && !waiting && devices.every(d => !d.on || d.met)
-    onFoldersChanged: if (page === "folder" && !folders.some(f => f.id === subject)) go("home", "")
+    onFoldersChanged: if ((page === "folder" || page === "rules") && !folders.some(f => f.id === subject)) go("home", "")
     onDevicesChanged: if (page === "device" && !devices.some(d => d.id === subject)) go("home", "")
 
     readonly property var rows: {
@@ -104,11 +105,11 @@ ApplicationWindow {
             .map(c => ({folder: c.folder, name: c.name, what: words[c.what][0], text: words[c.what][1] + " " + deviceName(c.by), time: c.time}))
         const all = filter === "conflict" ? both : filter === "removed" ? gone : both.concat(rest)
         const wanted = search.text.toLowerCase()
-        return all.filter(r => (page !== "folder" || r.folder === subject) && r.name.toLowerCase().includes(wanted))
+        return all.filter(r => ((page !== "folder" && page !== "rules") || r.folder === subject) && r.name.toLowerCase().includes(wanted))
     }
 
     function go(where: string, what: string): void {
-        page = where; subject = what; file = ""; detail = null
+        page = where; subject = what; file = ""; detail = null; rules = null
         filter = "all"
         scroll.ScrollBar.vertical.position = 0
     }
@@ -127,7 +128,20 @@ ApplicationWindow {
             if (JSON.stringify(reply) !== JSON.stringify(detail)) detail = reply
         })
     }
-    Timer { id: refreshFile; interval: 400; onTriggered: if (win.page === "file") win.look() }
+    Timer { id: refreshFile; interval: 400; onTriggered: win.page === "file" ? win.look() : win.page === "rules" ? win.readRules() : undefined }
+    function openRules(inFolder: string): void { go("rules", inFolder); readRules() }
+    function takeRules(reply: var): void {
+        if (page !== "rules") return
+        delete reply.id
+        if (JSON.stringify(reply) !== JSON.stringify(rules)) rules = reply
+    }
+    function readRules(): void {
+        const wanted = subject
+        ask("rules", {folder: wanted}, reply => { if (subject === wanted) takeRules(reply) })
+    }
+    function leaveOut(inFolder: string, add: var, remove: var, done: var): void {
+        ask("leave-out", {folder: inFolder, add: add, remove: remove}, reply => { if (subject === inFolder) takeRules(reply); if (done) done() })
+    }
 
     // ------------------------------------------------------------ words
 
@@ -153,7 +167,7 @@ ApplicationWindow {
     function away(device: var): string { return device.seen ? "Last here " + when(device.seen).replace("Yesterday", "yesterday") : "Not connected yet" }
     function tone(what: string): color { return what === "conflict" ? gold : what === "removed" ? muted : good }
     function isPicture(name: string): bool { return /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(name) }
-    function brief(name: string): string { return name.split("/").pop() }
+    function brief(name: string): string { return name === ".samefoldignore" ? "List of files to leave out" : name.split("/").pop() }
 
     // ------------------------------------------------------------ things to do
 
@@ -267,7 +281,7 @@ ApplicationWindow {
                             onClicked: { win.go("home", ""); win.filter = "removed" } }
                         RailHeading { text: "Folders"; visible: win.folders.length }
                         Repeater { model: win.folders
-                            RailItem { required property var modelData; text: modelData.name; glyph: "folder"; current: win.page === "folder" && win.subject === modelData.id
+                            RailItem { required property var modelData; text: modelData.name; glyph: "folder"; current: (win.page === "folder" || win.page === "rules") && win.subject === modelData.id
                                 count: modelData.problem || modelData.held.length ? "!" : ""; countTone: "#ffc383"
                                 onClicked: win.go("folder", modelData.id) } }
                         RailHeading { text: "Devices" }
@@ -299,7 +313,7 @@ ApplicationWindow {
             ColumnLayout {
                 anchors { fill: parent; margins: 14; topMargin: 20 }
                 spacing: 12
-                Caption { text: win.filter === "conflict" ? "Needs you" : win.filter === "removed" ? "Removed files" : win.page === "folder" ? win.folder?.name ?? "" : "Changes"
+                Caption { text: win.filter === "conflict" ? "Needs you" : win.filter === "removed" ? "Removed files" : win.page === "folder" || win.page === "rules" ? win.folder?.name ?? "" : "Changes"
                     font.family: win.display; font.pixelSize: 25; Layout.leftMargin: 5; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                 Field {
                     id: search
@@ -342,7 +356,7 @@ ApplicationWindow {
                             spacing: 3
                             RowLayout {
                                 Layout.leftMargin: 8; Layout.rightMargin: 6
-                                Caption { Layout.fillWidth: true; text: row.modelData.name; weight: 600; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
+                                Caption { Layout.fillWidth: true; text: row.modelData.name === ".samefoldignore" ? win.brief(row.modelData.name) : row.modelData.name; weight: 600; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
                                 Glyph { visible: row.modelData.what === "conflict"; name: "both"; ink: win.gold; size: 17 }
                             }
                             Quiet { Layout.leftMargin: 8; Layout.fillWidth: true; text: row.modelData.text; elide: Text.ElideRight; wrapMode: Text.NoWrap }
@@ -371,7 +385,7 @@ ApplicationWindow {
                     x: 52; y: 46
                     width: Math.min(scroll.availableWidth - 104, 820)
                     active: win.ready
-                    sourceComponent: win.page === "folder" && win.folder ? folderPage : win.page === "device" && win.device ? devicePage
+                    sourceComponent: win.page === "folder" && win.folder ? folderPage : win.page === "rules" ? (win.rules ? rulesPage : null) : win.page === "device" && win.device ? devicePage
                         : win.page === "file" ? (win.detail ? (win.detail.versions.length > 1 ? conflictPage : filePage) : null) : homePage
                 }
             }
@@ -605,6 +619,21 @@ ApplicationWindow {
                     "Your files stay where they are, here and on your other devices. Changes will no longer cross.", "Stop sharing", "unshare", {folder: win.folder.id}) } }
             RowLayout { Layout.topMargin: 32; spacing: 20; uniformCellSizes: true
                 Fact { label: "Files"; value: win.many(win.folder?.files ?? 0, "file", "files") } Fact { label: "Size"; value: win.size(win.folder?.bytes ?? 0) } Fact { label: "Kept after removal"; value: "30 days" } }
+            AbstractButton {
+                id: leaving
+                Layout.fillWidth: true; Layout.topMargin: 30; implicitHeight: 66; hoverEnabled: true
+                Accessible.name: "Files to leave out"
+                onClicked: win.openRules(win.folder.id)
+                background: Card { border.color: leaving.hovered || leaving.visualFocus ? win.coral : win.edge }
+                contentItem: RowLayout {
+                    spacing: 14
+                    Glyph { name: "filter"; ink: win.coral; size: 22; Layout.leftMargin: 16 }
+                    ColumnLayout { spacing: 1; Caption { text: "Files to leave out"; weight: 600 }
+                        Quiet { text: win.folder?.left ? "Leaving out " + win.many(win.folder.left, "item", "items") + " on " + win.thisOne : "Nothing is being left out" } }
+                    Item { Layout.fillWidth: true }
+                    Glyph { name: "right"; ink: win.muted; Layout.rightMargin: 14 }
+                }
+            }
             Heading { text: "Shared with"; Layout.topMargin: 38; Layout.bottomMargin: 4 }
             Repeater { model: win.devices
                 ShareRow { required property var modelData; glyph: modelData.kind; label: modelData.name; on: win.folder?.devices.includes(modelData.id) ?? false
@@ -616,6 +645,52 @@ ApplicationWindow {
             Repeater { id: skips; model: win.folder?.skipped ?? []
                 ColumnLayout { id: leftOut; required property var modelData; Layout.fillWidth: true; Layout.bottomMargin: 10; spacing: 1
                     Caption { Layout.fillWidth: true; text: leftOut.modelData.name; weight: 600 } Quiet { Layout.fillWidth: true; text: win.capital(leftOut.modelData.why) + "." } } }
+        }
+    }
+
+    Component {
+        id: rulesPage
+        ColumnLayout {
+            id: ruling
+            spacing: 0
+            readonly property var rules: win.rules ?? {groups: [], lines: [], left: [], count: 0}
+            property var tried: null
+            function trial(): void {
+                const line = more.text.trim(), folder = win.subject
+                tried = null
+                if (line) samefold.ask("try-rule", {folder: folder, line: line}, reply => { if (more.text.trim() === line) tried = reply })
+            }
+            function add(): void { if (more.text.trim()) win.leaveOut(win.subject, [more.text.trim()], [], () => { more.clear(); tried = null }) }
+            Kicker { text: win.folder?.name ?? "" }
+            Title { text: "Files to leave out"; Layout.topMargin: 12; Layout.fillWidth: true }
+            Quiet { Layout.topMargin: 10; Layout.fillWidth: true; font.pixelSize: 16
+                text: "Every device that shares this folder uses the same list. Leaving a file out never deletes it: each device keeps the copy it has, and changes to it no longer cross." }
+            Item { implicitHeight: 16 }
+            Repeater { model: ruling.rules.groups
+                ShareRow { required property var modelData; glyph: "filter"; label: modelData.name; detail: modelData.why; on: modelData.on
+                    onFlipped: win.leaveOut(win.subject, on ? [] : modelData.lines, on ? modelData.lines : [], null) } }
+            Heading { text: "Your own"; Layout.topMargin: 34; Layout.bottomMargin: 10 }
+            Repeater { model: ruling.rules.lines
+                RowLayout { id: own; required property var modelData; Layout.fillWidth: true; Layout.preferredHeight: 42
+                    Caption { Layout.fillWidth: true; text: own.modelData; font.family: win.mono; font.pixelSize: 14; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
+                    ActionButton { text: "Remove"; hint: "Remove"; ink: win.coral; Accessible.name: "Remove " + own.modelData; onClicked: win.leaveOut(win.subject, [], [own.modelData], null) } } }
+            RowLayout { spacing: 10; Layout.topMargin: 4
+                Field { id: more; placeholderText: "A name, an ending such as *.iso, or a folder such as cache/"; font.family: text ? win.mono : win.face
+                    onTextEdited: wait.restart(); onAccepted: ruling.add()
+                    Timer { id: wait; interval: 250; onTriggered: ruling.trial() } }
+                Outline { text: "Leave out"; enabled: !!more.text.trim(); onClicked: ruling.add() } }
+            Quiet { Layout.fillWidth: true; Layout.topMargin: 10; visible: !!more.text.trim() && !!ruling.tried; color: ruling.tried?.error || ruling.tried?.count > 100 ? win.gold : win.muted
+                text: !ruling.tried ? "" : ruling.tried.error ? ruling.tried.error : ruling.tried.keep ? "This will never be left out, whatever the other lines say."
+                    : !ruling.tried.count ? "No shared file matches this yet."
+                    : "This would leave out " + win.many(ruling.tried.count, "file", "files") + ", " + win.size(ruling.tried.bytes) + ": " + ruling.tried.names.join(", ") + (ruling.tried.count > 3 ? " and more." : ".") }
+            Heading { text: "Left out on " + win.thisOne; Layout.topMargin: 36; Layout.bottomMargin: 8 }
+            Quiet { visible: !ruling.rules.count; text: "Nothing in this folder matches the list." }
+            Repeater { model: ruling.rules.left
+                RowLayout { id: passed; required property var modelData; Layout.fillWidth: true; Layout.preferredHeight: 34; spacing: 16
+                    Caption { Layout.fillWidth: true; text: passed.modelData.name; font.pixelSize: 14; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
+                    Caption { text: passed.modelData.line; color: win.muted; font.family: win.mono; font.pixelSize: 12; Layout.maximumWidth: 240; elide: Text.ElideRight; wrapMode: Text.NoWrap } } }
+            Quiet { visible: ruling.rules.count > ruling.rules.left.length; Layout.topMargin: 6; text: "And " + win.many(ruling.rules.count - ruling.rules.left.length, "more.", "more.") }
+            Quiet { Layout.fillWidth: true; Layout.topMargin: 26; text: "The list is the file .samefoldignore in the folder, so you can also edit it with any text editor." }
         }
     }
 
@@ -674,7 +749,7 @@ ApplicationWindow {
         ColumnLayout {
             id: filed
             spacing: 0
-            readonly property var detail: win.detail ?? {name: "", there: false, by: "", time: 0, size: 0, kept: [], path: "", hash: ""}
+            readonly property var detail: win.detail ?? {name: "", there: false, by: "", time: 0, size: 0, kept: [], leave: [], path: "", hash: ""}
             readonly property var gone: detail.there ? null : win.removed.find(r => r.folder === win.subject && r.name === win.file) ?? null
             function restore(kept: var): void {
                 win.ask("restore", {folder: win.subject, name: win.file, file: kept.file, hash: detail.hash},
@@ -689,7 +764,8 @@ ApplicationWindow {
             RowLayout { Layout.topMargin: 24; spacing: 10; visible: filed.detail.there || filed.detail.kept.length
                 Primary { text: filed.detail.there ? "Open file" : "Restore"; glyph: !filed.detail.there ? "restore" : win.isPicture(win.file) ? "image" : "text"
                     onClicked: filed.detail.there ? win.openPath(filed.detail.path) : filed.restore(filed.detail.kept[0]) }
-                Outline { text: "Show in folder"; visible: filed.detail.there; onClicked: samefold.showInFolder(filed.detail.path) } }
+                Outline { text: "Show in folder"; visible: filed.detail.there; onClicked: samefold.showInFolder(filed.detail.path) }
+                Outline { text: "Leave out"; visible: filed.detail.there && filed.detail.leave.length && win.file !== ".samefoldignore"; onClicked: leavingOut.start(win.subject, filed.detail.leave) } }
             Image { visible: status === Image.Ready; Layout.topMargin: 28; asynchronous: true; fillMode: Image.PreserveAspectFit
                 Layout.maximumWidth: Math.min(filed.width, 520); Layout.maximumHeight: 300; horizontalAlignment: Image.AlignLeft; sourceSize.width: 1040
                 source: filed.detail.there && win.isPicture(win.file) && filed.detail.size < 40000000 ? samefold.url(filed.detail.path) : "" }
@@ -926,6 +1002,24 @@ ApplicationWindow {
                     contentItem: ColumnLayout { spacing: 5; Glyph { name: choice.modelData[0]; ink: win.coral; size: 28; Layout.margins: 12; Layout.bottomMargin: 6 }
                         Caption { text: choice.modelData[1]; weight: 600; font.pixelSize: 17; Layout.leftMargin: 12 } Quiet { Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 10; text: choice.modelData[2] } Item { Layout.fillHeight: true } } } } }
         Quiet { Layout.fillWidth: true; Layout.topMargin: 4; color: win.gold; text: "This is early software. Use it only with files you have another copy of." }
+    }
+
+    Sheet {
+        id: leavingOut
+        property string folder
+        property var ways: []
+        heading: "What should be left out?"
+        function start(inFolder: string, all: var): void { folder = inFolder; ways = all; open() }
+        Quiet { Layout.fillWidth: true; text: "On every device. Each one keeps the copies it has, but changes to them no longer cross." }
+        Repeater { model: leavingOut.ways
+            AbstractButton { id: way; required property var modelData; Layout.fillWidth: true; implicitHeight: 62; hoverEnabled: true
+                readonly property string words: modelData.what === "file" ? "Only " + modelData.of : modelData.what === "ending" ? "Every file that ends in " + modelData.of : "Everything in " + modelData.of
+                Accessible.name: words
+                onClicked: { const folder = leavingOut.folder; leavingOut.close(); win.leaveOut(folder, [modelData.line], [], () => { win.openRules(folder); note.say("Left out on every device. Nothing was deleted.") }) }
+                background: Rectangle { radius: 9; color: way.hovered ? win.chosen : win.raised; border.color: way.hovered || way.visualFocus ? win.coral : win.edge }
+                contentItem: ColumnLayout { spacing: 1
+                    Caption { Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.fillWidth: true; text: way.words; weight: 600; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
+                    Caption { Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.fillWidth: true; text: way.modelData.line; color: win.muted; font.family: win.mono; font.pixelSize: 12; elide: Text.ElideMiddle; wrapMode: Text.NoWrap } } } }
     }
 
     Sheet {

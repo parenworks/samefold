@@ -18,7 +18,8 @@
                 #:entries #:entry-for #:entry-name #:entry-hash #:entry-size #:entry-time #:entry-by #:entry-edits
                 #:last-number #:replica-store #:replica-broken #:put-here #:keep-mine #:conflict-original
                 #:visible-content #:path-of #:kept-versions #:kept-content #:clear-kept #:read-file #:write-file
-                #:file-status #:safe-name-p #:hash-content)
+                #:file-status #:safe-name-p #:hash-content #:left-out #:left-out-p #:left-out-by #:*ignore-file*
+                #:rules #:rule-line #:rule-keep #:parse-rule)
   (:export #:service #:start-service #:stop-service #:*port*))
 (in-package #:samefold/service)
 

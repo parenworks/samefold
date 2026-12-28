@@ -67,10 +67,10 @@ QJsonObject invented() {
     auto state = object(R"({
       'device': {'id': 'me', 'name': 'Laptop', 'kind': 'laptop', 'port': 21520}, 'home': '/home/ada/', 'paused': false, 'pairing': null,
       'folders': [
-        {'id': 'notes', 'name': 'Notes', 'path': '/home/ada/Notes/', 'files': 1284, 'bytes': 38200000, 'devices': ['studio', 'phone'], 'problem': '', 'looking': false, 'skipped': [], 'held': []},
-        {'id': 'pictures', 'name': 'Pictures', 'path': '/home/ada/Pictures/', 'files': 6902, 'bytes': 41200000000, 'devices': ['studio', 'shelf'], 'problem': '', 'looking': false,
+        {'id': 'notes', 'name': 'Notes', 'path': '/home/ada/Notes/', 'files': 1284, 'bytes': 38200000, 'devices': ['studio', 'phone'], 'problem': '', 'looking': false, 'left': 0, 'skipped': [], 'held': []},
+        {'id': 'pictures', 'name': 'Pictures', 'path': '/home/ada/Pictures/', 'files': 6902, 'bytes': 41200000000, 'devices': ['studio', 'shelf'], 'problem': '', 'looking': false, 'left': 4,
          'skipped': [{'name': 'shortcut', 'why': 'it is not an ordinary file'}], 'held': []},
-        {'id': 'projects', 'name': 'Projects', 'path': '/home/ada/Work/Projects/', 'files': 3310, 'bytes': 2100000000, 'devices': ['studio'], 'problem': '', 'looking': false, 'skipped': [], 'held': []}],
+        {'id': 'projects', 'name': 'Projects', 'path': '/home/ada/Work/Projects/', 'files': 3310, 'bytes': 2100000000, 'devices': ['studio'], 'problem': '', 'looking': false, 'left': 0, 'skipped': [], 'held': []}],
       'devices': [
         {'id': 'studio', 'name': 'Studio', 'kind': 'desktop', 'address': '', 'last': '192.168.1.24:21520', 'on': true, 'met': true, 'seen': 0, 'way': 'Local network', 'host': '192.168.1.24', 'rate': 41000000, 'waiting': 0, 'trouble': '', 'has': ['notes', 'pictures']},
         {'id': 'shelf', 'name': 'Shelf server', 'kind': 'server', 'address': 'shelf', 'last': '100.90.1.2:21520', 'on': true, 'met': true, 'seen': 0, 'way': 'Tailscale', 'host': '100.90.1.2', 'rate': 0, 'waiting': 0, 'trouble': '', 'has': ['pictures']},
@@ -86,12 +86,12 @@ QJsonObject invented() {
     return state;
 }
 
-const char *conflict = R"({'folder': 'notes', 'name': 'Garden plan.org', 'path': '/home/ada/Notes/Garden plan.org', 'there': true, 'hash': 'aa', 'size': 92, 'time': 1798443700, 'by': 'me', 'kept': [], 'versions': [
+const char *conflict = R"({'folder': 'notes', 'name': 'Garden plan.org', 'path': '/home/ada/Notes/Garden plan.org', 'there': true, 'hash': 'aa', 'size': 92, 'time': 1798443700, 'by': 'me', 'kept': [], 'leave': [], 'versions': [
     {'name': 'Garden plan.org', 'hash': 'aa', 'time': 1798443700, 'size': 92, 'by': 'me', 'path': '/none', 'text': true, 'lines': [{'text': 'Garden plan', 'gap': false, 'changed': false}, {'text': '', 'gap': true, 'changed': false},
       {'text': 'Move the olive tree in March', 'gap': false, 'changed': true}, {'text': 'Buy two rolls of netting', 'gap': false, 'changed': true}]},
     {'name': 'Garden plan (conflict 12345678).org', 'hash': 'bb', 'time': 1798442100, 'size': 68, 'by': 'studio', 'path': '/none', 'text': true, 'lines': [{'text': 'Garden plan', 'gap': false, 'changed': false}, {'text': '', 'gap': true, 'changed': false},
       {'text': 'Move the olive tree in February', 'gap': false, 'changed': true}]}]})";
-const char *gone = R"({'folder': 'projects', 'name': 'Old estimate.txt', 'path': '/none', 'there': false, 'hash': '', 'size': 0, 'time': 1798440000, 'by': 'studio', 'versions': [],
+const char *gone = R"({'folder': 'projects', 'name': 'Old estimate.txt', 'path': '/none', 'there': false, 'hash': '', 'size': 0, 'time': 1798440000, 'by': 'studio', 'versions': [], 'leave': [],
     'kept': [{'file': 'k1', 'time': 1798440000, 'size': 2300}, {'file': 'k0', 'time': 1798200000, 'size': 2100}]})";
 
 } // namespace
@@ -231,6 +231,51 @@ private slots:
         QVERIFY(m_fake->last("unshare").isEmpty());
         click("Stop sharing");
         QTRY_COMPARE(m_fake->last("unshare")["folder"].toString(), "projects");
+    }
+
+    void leavingFilesOut() {
+        showInvented();
+        const auto rules = object(R"({'groups': [
+          {'name': 'Files the system makes', 'why': 'Folder pictures and settings that mean nothing on another device.', 'lines': ['.DS_Store', 'Thumbs.db'], 'on': true},
+          {'name': 'Unfinished and locked files', 'why': 'Downloads still under way, and the marks programs leave while a document is open.', 'lines': ['*.part'], 'on': true},
+          {'name': 'Editor working files', 'why': 'Backups, swap and autosave files from Emacs, Vim and others.', 'lines': ['*~'], 'on': true},
+          {'name': 'Packages that can be fetched again', 'why': 'Often thousands of small files, such as node_modules.', 'lines': ['node_modules/'], 'on': false},
+          {'name': 'Git\u0027s own folders', 'why': 'Two devices changing one can damage it. Use Git itself to move these.', 'lines': ['.git/'], 'on': false}],
+          'lines': ['*.raw', '/Exports/'], 'count': 4, 'left': [{'name': 'Exports/', 'line': '/Exports/'}, {'name': 'Harbour/IMG_2041.raw', 'line': '*.raw'}, {'name': 'Harbour/IMG_2042.raw', 'line': '*.raw'}, {'name': 'Thumbs.db', 'line': 'Thumbs.db'}]})");
+        m_fake->replies["rules"] = rules; m_fake->replies["leave-out"] = rules;
+        m_fake->replies["try-rule"] = object("{'keep': false, 'count': 212, 'bytes': 9100000000, 'names': ['Sailing/first.mov', 'Sailing/second.mov', 'Garden.mov']}");
+        click("Pictures");
+        QVERIFY(shows("Leaving out 4 items on this laptop"));
+        click("Files to leave out");
+        QTRY_VERIFY(shows("Leaving a file out never deletes it")); QVERIFY(shows("Harbour/IMG_2041.raw"));
+        click("Git's own folders");
+        QTRY_COMPARE(m_fake->last("leave-out")["add"].toArray(), QJsonArray{".git/"});
+        click("Editor working files");
+        QTRY_COMPARE(m_fake->last("leave-out")["remove"].toArray(), QJsonArray{"*~"});
+        click("Remove *.raw");
+        QTRY_COMPARE(m_fake->last("leave-out")["remove"].toArray(), QJsonArray{"*.raw"});
+        auto *field = m_window->activeFocusItem();
+        for (int i = 0; i < 40 && !(field = m_window->activeFocusItem(), field && field->inherits("QQuickTextField") && field->property("placeholderText").toString().startsWith("A name, an ending")); ++i)
+            QTest::keyClick(m_window, Qt::Key_Tab);
+        for (auto key : QStringLiteral("*.mov")) QTest::keyClick(m_window, key.toLatin1());
+        QTRY_VERIFY(shows("This would leave out 212 files, 9.1 GB: Sailing/first.mov"));
+        QCOMPARE(m_fake->last("try-rule")["line"].toString(), "*.mov");
+        picture("rules");
+        QTest::keyClick(m_window, Qt::Key_Return);
+        QTRY_COMPARE(m_fake->last("leave-out")["add"].toArray(), QJsonArray{"*.mov"});
+        // The same, starting from a file.
+        auto there = object(gone); there["there"] = true; there["hash"] = "cc"; there["name"] = "Survey/Site map.png";
+        const auto map = m_directory->filePath("map.png"); QImage image(300, 160, QImage::Format_RGB32); image.fill(QColor("#3a6ea5")); QVERIFY(image.save(map)); there["path"] = map;
+        there["leave"] = object(R"({'a': [{'what': 'file', 'line': '/Survey/Site map.png', 'of': 'Site map.png'}, {'what': 'ending', 'line': '*.png', 'of': '.png'}, {'what': 'folder', 'line': '/Survey/', 'of': 'Survey'}]})")["a"];
+        m_fake->replies["file"] = there;
+        click("Home"); click("Survey/Site map.png, Received from Studio");
+        click("Leave out");
+        QTRY_VERIFY(shows("Every file that ends in .png"));
+        picture("leave-out");
+        click("Everything in Survey");
+        QTRY_COMPARE(m_fake->last("leave-out")["add"].toArray(), QJsonArray{"/Survey/"});
+        QCOMPARE(m_fake->last("leave-out")["folder"].toString(), "projects");
+        QTRY_COMPARE(m_window->property("page").toString(), "rules");
     }
 
     void lookingAtADevice() {
@@ -409,7 +454,7 @@ private slots:
         QTRY_VERIFY(shows("theirs")); QVERIFY(shows("mine"));
         picture("real-conflict");
         click("Use this one");
-        QTRY_VERIFY_WITH_TIMEOUT(read("files/plan.org") == read("copy/plan.org") && QDir(place("copy")).entryList(QDir::Files).size() == 1, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(read("files/plan.org") == read("copy/plan.org") && QDir(place("copy")).entryList(QDir::Files).size() == 1 && QFile::exists(place("copy/.samefoldignore")), 15000);
         click("Home");
         QTRY_VERIFY_WITH_TIMEOUT(shows("Everything is the same."), 10000);
         picture("real-home");

@@ -116,6 +116,7 @@
   samefold give FOLDER DEVICE      let a device have a folder
   samefold take-back FOLDER DEVICE stop sending it changes
   samefold accept FOLDER PLACE     take a folder another device offers, and where to put it
+  samefold leave-out FOLDER [LINE] what a folder leaves out, or leave out one thing more
   samefold name NAME               what other devices call this one
   samefold pause | resume
 
@@ -135,6 +136,15 @@ ADDRESS is HOST or HOST:PORT.")
                       ((is "take-back" 2) (ask "do" "give" "folder" (find-named "folders" first) "device" (find-named "devices" second) "on" nil)
                        (say "New changes no longer go to ~A. It keeps the files it has." second))
                       ((is "accept" 2) (accept-offer first second) (say "Accepted."))
+                      ((is "leave-out" 1)
+                       (let ((rules (if second
+                                        (ask "do" "leave-out" "folder" (find-named "folders" first) "add" (list second))
+                                        (ask "do" "rules" "folder" (find-named "folders" first)))))
+                         (loop for group across (gethash "groups" rules)
+                               when (eq t (gethash "on" group)) do (say "  ~A" (gethash "name" group)))
+                         (loop for line across (gethash "lines" rules) do (say "  ~A" line))
+                         (say "Left out here now: ~D" (gethash "count" rules))
+                         (loop repeat 20 for left across (gethash "left" rules) do (say "    ~A" (gethash "name" left)))))
                       ((is "name" 1) (ask "do" "rename" "name" first) (say "This device is now ~A." first))
                       ((is "pause" 0) (ask "do" "pause" "on" t) (say "Paused."))
                       ((is "resume" 0) (ask "do" "pause" "on" nil) (say "Running."))

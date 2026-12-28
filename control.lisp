@@ -26,24 +26,28 @@
   (let ((found (make-hash-table :test #'equal)))
     (loop for entry being the hash-values of (entries replica)
           for original = (and (entry-hash entry) (conflict-original (entry-name entry)))
-          when original do (push (entry-name entry) (gethash original found)))
+          when (and original (not (left-out-p replica (entry-name entry)))) do (push (entry-name entry) (gethash original found)))
     (loop for original being the hash-keys of found using (hash-value copies)
           collect (cons original (sort copies #'string<)))))
 
 (defun summarise (replica number)
   (let ((files 0) (bytes 0) (gone '()))
     (loop for entry being the hash-values of (entries replica)
-          do (cond ((entry-hash entry) (incf files) (incf bytes (entry-size entry)))
+          do (cond ((left-out-p replica (entry-name entry)))
+                   ((string= *ignore-file* (entry-name entry)))
+                   ((entry-hash entry) (incf files) (incf bytes (entry-size entry)))
                    (t (push entry gone))))
     (list number files bytes (sort (conflicts replica) #'string< :key #'car)
           (let ((sorted (sort gone #'> :key #'entry-time))) (subseq sorted 0 (min 200 (length sorted)))))))
 
+(defun summary-key (replica) (list (last-number replica) (samefold::rules-hash replica)))
+
 (defun fresh-summary (folder)
   "What FOLDER holds. If it is in use just now, what it held a moment ago."
   (let ((replica (replica folder)))
-    (when (and replica (not (eql (first (summary folder)) (last-number replica)))
+    (when (and replica (not (equal (first (summary folder)) (summary-key replica)))
                (sb-thread:grab-mutex (samefold::replica-lock replica) :waitp nil))
-      (unwind-protect (setf (summary folder) (summarise replica (last-number replica)))
+      (unwind-protect (setf (summary folder) (summarise replica (summary-key replica)))
         (sb-thread:release-mutex (samefold::replica-lock replica))))
     (or (summary folder) (list nil 0 0 '() '()))))
 
@@ -58,6 +62,7 @@
                               collect (object "id" (shared-id folder) "name" (shared-name folder) "path" (shared-path folder)
                                               "files" files "bytes" bytes "devices" (items (members folder))
                                               "problem" (or (problem folder) "") "looking" (and (looking folder) (null (summary folder)))
+                                              "left" (if (replica folder) (length (left-out (replica folder))) 0)
                                               "skipped" (items (when (disk folder) (skipped-list (disk folder))))
                                               "held" (items (loop for (device . entries) in (held folder)
                                                                   collect (object "device" device "count" (length entries)))))))
@@ -172,8 +177,9 @@
 (defvar *requests* (make-hash-table :test #'equal))
 
 (defmacro define-request (name (service &rest keys) &body body)
-  "Each of KEYS is a text the request must have, or (KEY :any) for any value."
-  (let ((request (gensym)))
+  "Each of KEYS is a text the request must have, or (KEY :any) for any value.
+REQUEST-TABLE is the request itself."
+  (let ((request (intern "REQUEST-TABLE" '#:samefold/control)))
     `(setf (gethash ,name *requests*)
            (lambda (,service ,request)
              (declare (ignorable ,service ,request))
@@ -238,7 +244,10 @@
     (check-place service path)
     (unless (file-status path) (refuse 'samefold-error "There is no folder ~A" path))
     (unless (shared-p path) (share-folder path))
-    (let ((folder (make-instance 'shared :id id :name name :path path :members members)))
+    (let ((folder (make-instance 'shared :id id :name name :path path :members members)) (list (concatenate 'string path *ignore-file*)))
+      ;; Someone who starts to share a folder gets the usual list. Someone who takes
+      ;; one gets the list that comes with it.
+      (unless (or members (file-status list)) (write-file list (list-text (usual-rules))))
       (setf (folders service) (append (folders service) (list folder)))
       (save-settings service)
       folder)))
@@ -356,6 +365,108 @@
                       collect (object "name" (plain-name (get-text peer "HostName")) "address" (aref (gethash "TailscaleIPs" peer) 0)
                                       "system" (get-text peer "OS"))))))))
 
+;;; Which files are left out
+
+(defparameter *groups*
+  '(("Files the system makes" "Folder pictures and settings that mean nothing on another device." t
+     (".DS_Store" "._*" "Thumbs.db" "desktop.ini" ".directory" ".Trash-*/" "$RECYCLE.BIN/" ".fuse_hidden*" ".nfs*"))
+    ("Unfinished and locked files" "Downloads still under way, and the marks programs leave while a document is open." t
+     ("*.part" "*.crdownload" "*.partial" "~$*" ".~lock.*#"))
+    ("Editor working files" "Backups, swap and autosave files from Emacs, Vim and others." t
+     ("*~" "\\#*#" ".#*" ".*.sw?"))
+    ("Packages that can be fetched again" "Often thousands of small files, such as node_modules." nil
+     ("node_modules/" ".venv/" "__pycache__/" "*.pyc" "*.fasl"))
+    ("Git's own folders" "Two devices changing one can damage it. Use Git itself to move these." nil
+     (".git/")))
+  "Name, why, whether a new folder starts with it, and its lines.")
+
+(defun usual-rules () (loop for (nil nil usual lines) in *groups* when usual append lines))
+
+(defun list-text (lines)
+  (sb-ext:string-to-octets
+   (format nil "# Files Samefold leaves out of this folder, on every device. One on each line.~%~
+                # name, *.ending, /path/from/here, folder/ and !never-leave-this-out~%~{~A~%~}" lines)
+   :external-format :utf-8))
+
+(defun need-shared-file (replica name)
+  (samefold::read-rules replica)
+  (let ((rule (left-out-p replica name)))
+    (when rule (refuse 'samefold-error "~A is left out by the line ~A." name (rule-line rule)))))
+
+(defun escaped (name)
+  (with-output-to-string (out)
+    (loop for char across name do (when (find char "*?\\") (write-char #\\ out)) (write-char char out))))
+
+(defun ways-to-leave-out (name)
+  "Lines that would leave NAME out, as objects with the line and what it covers."
+  (let* ((slash (position #\/ name :from-end t)) (dot (position #\. name :from-end t :start (1+ (or slash -1)))))
+    (loop for (what line of) in (list (list "file" (format nil "/~A" (escaped name)) (subseq name (1+ (or slash -1))))
+                                      (when (and dot (> dot (1+ (or slash -1))) (< (1+ dot) (length name)))
+                                        (list "ending" (format nil "*~A" (escaped (subseq name dot))) (subseq name dot)))
+                                      (when slash (list "folder" (format nil "/~A/" (escaped (subseq name 0 slash))) (subseq name 0 slash))))
+          for rule = (and line (parse-rule line))
+          when (and rule (left-out-by (list rule) name)) collect (object "what" what "line" line "of" of))))
+
+(defun describe-rules (replica)
+  (let* ((lines (mapcar #'rule-line (rules replica))) (grouped (loop for (nil nil nil lines) in *groups* append lines))
+         (left (left-out replica)))
+    (object "groups" (items (loop for (name why nil group) in *groups*
+                                  collect (object "name" name "why" why "lines" (items group)
+                                                  "on" (and (subsetp group lines :test #'string=) t))))
+            ;; A group that is only partly there is shown line by line.
+            "lines" (items (remove-duplicates
+                            (remove-if (lambda (line) (and (member line grouped :test #'string=)
+                                                           (loop for (nil nil nil group) in *groups*
+                                                                 thereis (and (member line group :test #'string=)
+                                                                              (subsetp group lines :test #'string=)))))
+                                       lines)
+                            :test #'string=))
+            "count" (length left)
+            "left" (items (loop repeat 300 for (name . rule) in left
+                                collect (object "name" (plain-name name 300) "line" (rule-line rule)))))))
+
+(define-request "rules" (service folder)
+  (with-replica (replica service (need-folder service folder))
+    (holding (replica) (scan replica) (describe-rules replica))))
+
+(define-request "try-rule" (service folder line)
+  (let ((rule (parse-rule line)))
+    (unless rule (refuse 'samefold-error "Type a name, or an ending such as *.iso."))
+    (with-replica (replica service (need-folder service folder))
+      (holding (replica)
+        (let ((count 0) (bytes 0) (names '()) (all (cons rule (rules replica))))
+          (loop for entry being the hash-values of (entries replica)
+                when (and (entry-hash entry) (string/= *ignore-file* (entry-name entry))
+                          (not (left-out-p replica (entry-name entry))) (left-out-by all (entry-name entry)))
+                  do (incf count) (incf bytes (entry-size entry))
+                     (when (<= count 3) (push (entry-name entry) names)))
+          (object "keep" (rule-keep rule) "count" count "bytes" bytes "names" (items (nreverse names))))))))
+
+(define-request "leave-out" (service folder)
+  (let ((shared (need-folder service folder)) (add (get-items request-table "add")) (gone (get-items request-table "remove")))
+    (unless (every (lambda (line) (and (stringp line) (< (length line) 1000) (not (find #\Newline line)) (parse-rule line))) add)
+      (refuse 'samefold-error "Type a name, or an ending such as *.iso."))
+    (with-replica (replica service shared)
+      (prog1 (holding (replica)
+               (samefold::read-rules replica)
+               (let* ((content (visible-content (disk shared) *ignore-file*))
+                      (text (if content (sb-ext:octets-to-string content :external-format :utf-8)
+                                (sb-ext:octets-to-string (list-text '()) :external-format :utf-8)))
+                      (lines (remove-if (lambda (line) (member (plain-line line) gone :test #'string=))
+                                        (uiop:split-string (string-right-trim '(#\Newline) text) :separator '(#\Newline)))))
+                 (dolist (line add)
+                   (unless (member (plain-line line) lines :key #'plain-line :test #'string=)
+                     (setf lines (append lines (list (plain-line line))))))
+                 (put-here replica *ignore-file*
+                           (sb-ext:string-to-octets (format nil "~{~A~%~}" lines) :external-format :utf-8)
+                           :expected (and content (hash-content content)))
+                 (scan replica)
+                 (describe-rules replica)))
+        (note-change service)
+        (nudge service)))))
+
+(defun plain-line (line) (string-trim '(#\Space #\Tab #\Return) line))
+
 ;;; Files
 
 (define-request "file" (service folder name)
@@ -363,8 +474,9 @@
   (let ((shared (need-folder service folder)))
     (with-replica (replica service shared)
       (holding (replica)
+        (need-shared-file replica name)
         (let ((entry (samefold::notice replica name)))
-          (object "folder" folder "name" name "path" (path-of (disk shared) name)
+          (object "folder" folder "name" name "leave" (items (ways-to-leave-out name)) "path" (path-of (disk shared) name)
                   "there" (and entry (entry-hash entry) t)
                   "hash" (or (and entry (entry-hash entry)) "") "size" (if entry (entry-size entry) 0)
                   "time" (if entry (entry-time entry) 0) "by" (if entry (entry-by entry) "")
@@ -376,6 +488,7 @@
   (unless (safe-name-p name) (refuse 'samefold-error "That is not a file in the folder."))
   (let ((shared (need-folder service folder)))
     (with-replica (replica service shared)
+      (holding (replica) (need-shared-file replica name))
       (put-here replica name (kept-content (disk shared) name file) :expected (if (string= hash "") nil hash))))
   (nudge service))
 

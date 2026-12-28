@@ -45,6 +45,7 @@ Item {
         help: "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M9 9A3 3 0 1 1 14 11L12 13V14 M12 17V17.5",
         refresh: "M20 10A8 8 0 1 0 19 16 M20 4V10H14",
         close: "M6 6L18 18 M6 18L18 6",
+        filter: "M3 5H21L14 13V20L10 18V13Z",
         home: "M4 11L12 4L20 11V20H14V14H10V20H4Z",
         laptop: "M5 5H19V15H5Z M2 19H22",
         desktop: "M3 4H21V16H3Z M9 20H15 M12 16V20",

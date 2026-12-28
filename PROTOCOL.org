@@ -113,6 +113,17 @@ old count is never taken for a new one.
 9. Refuse names that leave the folder, and never follow a link.
 10. A number that another device has seen is safe on disk before it is sent.
 
+* Files to leave out
+
+- The list is the file =.samefoldignore= in the shared folder. It is shared like any other
+  file and cannot leave itself out. =ignore.lisp= says how a line is read.
+- A device does not look at a file that is left out, so it is never taken for deleted.
+- A device tells others about every file it knows, and the one that asks applies the list.
+  It deals with a new list before anything else.
+- How far a device has read is remembered for each version of the list. With a new list it
+  asks from the beginning, because some files may have been left out until then.
+- A list that cannot be read stops the folder, and is reported.
+
 * What testing found
 
 Each of these was in the first version, and is fixed.
@@ -126,7 +137,10 @@ Each of these was in the first version, and is fixed.
 - Random names came from a generator saved in the built program, so every start
   repeated them. They now come from the system.
 
-The simulator found the first three. Killing the real program found the last.
+- A list of files to leave out that changed while a device waited for an answer. It then
+  believed it had dealt with files it had passed over, in about 4 of 60,000 runs.
+
+The simulator found all but the random names. Killing the real program found those.
 
 * How we test
 
