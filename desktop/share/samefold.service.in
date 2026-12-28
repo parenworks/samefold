@@ -1,0 +1,12 @@
+[Unit]
+Description=Samefold keeps folders the same across your own devices
+
+[Service]
+ExecStart=@CMAKE_INSTALL_PREFIX@/bin/samefold service
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

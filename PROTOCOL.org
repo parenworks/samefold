@@ -50,6 +50,29 @@ all. The Lisp reader never sees network data.
 Devices are found by a broadcast on the local network or a typed address.
 Tailscale addresses work as typed addresses. No public servers at first.
 
+* Meeting
+
+After TLS each side says hello: the version, "pair" or "share", its name, its kind and
+the port it listens on. A device that has not been approved is only heard while someone
+is adding a device there.
+
+To pair, both compute the six digits. Each then sends 1 or 0 for its person's answer.
+Neither saves the other unless both said yes.
+
+To share, the two meet in rounds for as long as they are connected. Each round starts
+with both sending the IDs and names of the folders they share with the other and can use
+now. They then go through the folders both have, in order of ID. A folder that only one
+side has is an offer, and the other person is asked where to keep it.
+
+| Type | Name  | Content                                     |
+|------+-------+---------------------------------------------|
+|   20 | hello | version, purpose, name, kind, port          |
+|   21 | round | a folder ID and name for each shared folder |
+|   22 | agree | 1 or 0                                      |
+
+If two devices call each other at once, both keep the call from the one with the lower
+ID.
+
 * What is exchanged
 
 The side that connected asks first. When it has finished it sends =your turn=, and
@@ -62,9 +85,10 @@ the other side asks. Only the side that is asking changes its files.
 |   12 | want      | a SHA-256 and where to start                                  |
 |   13 | block     | 1 if found, the file's size, and up to 512 KiB of it          |
 |   14 | your turn | nothing                                                       |
+|   15 | trouble   | nothing. This folder cannot be used just now                  |
 
-A file entry is its name, its SHA-256 (empty for a deletion), its time in seconds
-and its edits. See =encoding.lisp= for how values become bytes.
+A file entry is its name, its SHA-256 (empty for a deletion), its time in seconds, its
+size, the device that made this version, and its edits. See =encoding.lisp= for how values become bytes.
 
 The edits count the changes made on each device. They show whether one version
 follows another or the two were made separately. A device is named by its record,
@@ -134,12 +158,7 @@ no sync logic, so all behave the same.
 * Gaps
 
 - Deletions and replacements wait for the disk one at a time, so thousands are slow.
-- The side that listens cannot yet confirm a large deletion. Connect from it instead.
-- Failed pairing attempts are not counted.
-- Each computer shares one folder. The two sides do not yet check that they mean the
-  same one.
 - Files are read into memory, so any over 256 MiB are left alone and reported.
-- The record only grows, and so does the kept folder. Both need clearing out.
 - Empty folders, permissions, links and the executable flag are not shared.
 - If one device makes a folder and another a file with the same name while apart, they
   cannot be brought together. Nothing is lost, but it is reported and not resolved.

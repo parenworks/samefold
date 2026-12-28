@@ -64,6 +64,8 @@
    (counted :initform 0 :accessor counted)
    (rate :initform 0 :accessor rate)
    (waiting :initform 0 :accessor waiting)
+   (common :initform '() :accessor common :documentation "IDs of the folders both sides have.")
+   (met :initform nil :accessor met :documentation "True once every folder has been compared.")
    (stopped :initform nil :accessor stopped-p)))
 
 (defclass pairing ()
@@ -364,6 +366,8 @@ using it."
                        #'string< :key (lambda (pair) (shared-id (car pair)))))
          (*moved* (lambda (count) (incf (bytes-moved session) count)))
          (*progress* (lambda (count) (setf (waiting session) count) (note-change service))))
+    (let ((ids (loop for (folder) in common collect (shared-id folder))))
+      (unless (equal ids (common session)) (setf (common session) ids) (note-change service)))
     (loop for (folder . replica) in common
           do (let* ((allowed (and (member id (allowed folder) :test #'string=) t)) (held nil) (trouble nil)
                     (complete (exchange link replica
@@ -398,7 +402,8 @@ using it."
                            (send-value link +round+ (describe-side side))
                            (when calling (setf theirs (check-side (receive-value link +round+))))
                            (note-offers service id theirs)
-                           (bring-together service session side theirs))
+                           (bring-together service session side theirs)
+                           (unless (met session) (setf (met session) t) (note-change service)))
                  (loop for (folder) in side do (put-down folder)))
                (let ((device (find-device service id)))
                  (when device (setf (seen device) (unix-time))))
@@ -679,7 +684,7 @@ Tailscale's. Samefold does not answer calls from the open internet."
         service))))
 
 (defun stop-service (service)
-  "Stop, and return once nothing is using the folders. Being killed instead is safe too."
+  "Stop. A call that is still being made is not waited for long: being cut off is safe."
   (setf (running-p service) nil)
   (end-pairing service)
   (locked (service) (loop for (nil . session) in (sessions service) do (stop-session session)))
@@ -687,8 +692,11 @@ Tailscale's. Samefold does not answer calls from the open internet."
     (ignore-errors (sb-bsd-sockets:socket-shutdown (usocket:socket (listener service)) :direction :io))
     (ignore-errors (usocket:socket-close (listener service))))
   (uiop:symbol-call :samefold/control :close-control service)
-  (dolist (thread (threads service))
-    (unless (eq thread sb-thread:*current-thread*) (sb-thread:join-thread thread :default nil :timeout 20)))
+  (let ((end (+ (get-internal-real-time) (* 4 internal-time-units-per-second))))
+    (dolist (thread (threads service))
+      (unless (eq thread sb-thread:*current-thread*)
+        (sb-thread:join-thread thread :default nil :timeout (max 0 (/ (- end (get-internal-real-time))
+                                                                      internal-time-units-per-second))))))
   (ignore-errors (save-events service))
-  (dolist (folder (folders service)) (close-shared folder))
+  (dolist (folder (folders service)) (when (zerop (users folder)) (close-shared folder)))
   (ignore-errors (sb-posix:close (home-lock service))))

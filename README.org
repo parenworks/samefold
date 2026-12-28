@@ -6,8 +6,9 @@ Samefold will keep your folders the same on the computers and phones you choose.
 Files will go straight from one to another, with no account and no central server.
 It is part of [[https://paren.works/][Paren.Works]].
 
-*In development. Use it only with files you can afford to lose.* It can keep one
-folder the same on two Linux computers. It has only been tried with test files.
+*In development. Use it only with files you have another copy of.* It shares folders
+between Linux computers, from a desktop app or the command line. It has only been
+tried with test files.
 
 - [[file:PROTOCOL.org][Protocol draft]]
 - [[file:site/][Website source]] and [[file:brand/][brand assets]]
@@ -15,7 +16,9 @@ folder the same on two Linux computers. It has only been tried with test files.
 * Licence
 
 AGPL-3.0-or-later. See [[file:LICENSE][LICENSE]]. The Manrope, Space Grotesk and IBM Plex Mono fonts are
-under the SIL Open Font License, with their licences beside them.
+under the SIL Open Font License, with their licences beside them. The layout and
+buttons of the desktop app come from [[https://github.com/parenworks/hypomnema][Hypomnema]], and =theme.cpp= from the Omarchy app
+templates, under the MIT licence in =desktop/LICENSE.omarchy=.
 
 * Try it
 
@@ -27,26 +30,30 @@ trial/samefold-trial watch   # keeps them the same until you press Ctrl-C
 Put files in either folder. =trial/samefold-trial sync= does it once. Replaced and
 deleted files are kept in =.samefold/kept= inside each folder.
 
-* Two computers
+* Use it on two computers
 
-Early, and for test files only. =samefold setup FOLDER= on each computer makes its key
-and shares that folder. Then, with the first computer's own address:
+Each computer needs SBCL, Quicklisp and OpenSSL 3 or later. The desktop app also needs
+Qt 6 and CMake.
 
 #+begin_src sh
-bin/samefold listen ADDRESS --pair    # on the first, then compare the six digits
-bin/samefold pair ADDRESS             # on the second
-bin/samefold listen ADDRESS           # on the first, until Ctrl-C
-bin/samefold watch ADDRESS            # on the second, until Ctrl-C
+bin/build                                             # the background program and command line
+desktop/bin/build                                     # the desktop app
+cmake --install desktop/build --prefix ~/.local       # puts both in place
 #+end_src
 
-Each computer shares one folder for now. It listens only on the address you give, and
-closes the connection to a device you have not approved.
+Open Samefold on both and choose "Add a device" on both. On one of them, pick the other
+or type its address. Check that both show the same six digits. Then share a folder and
+choose who gets it. The other device is asked where to keep it.
 
-* Desktop design
+A computer without the desktop app can do the same with =samefold service= and the
+commands in =samefold help=. To start the background program at each login, run
+=systemctl --user enable --now samefold=.
 
-=desktop/samefold-mockup= opens a clickable design for the desktop app, with invented
-folders and devices. It is not connected to Samefold and cannot touch any files. It
-needs Qt 6 with Qt Quick. The layout, icons and buttons come from [[https://github.com/parenworks/hypomnema][Hypomnema]].
+- It listens on TCP port 21520, and only answers calls from home and private networks,
+  Tailscale included. A device that has not been approved is only heard while you are
+  adding one.
+- Replaced and deleted files are kept for 30 days in =.samefold/kept= in each folder.
+- The settings and this device's key are in =~/.local/share/samefold=.
 
 * Tests
 
@@ -56,6 +63,7 @@ folders, and connects only to this machine.
 #+begin_src sh
 ./run-tests            # includes 4,000 simulated runs
 trial/kill-test.py     # kills the real program while files are edited
+desktop/bin/test       # drives the desktop app, partly against real services
 #+end_src
 
 * Website

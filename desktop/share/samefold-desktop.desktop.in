@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Samefold
+GenericName=Folder sync
+Comment=Keep folders the same across your own devices
+Exec="@CMAKE_INSTALL_PREFIX@/bin/samefold-desktop"
+Icon=@CMAKE_INSTALL_PREFIX@/share/icons/hicolor/scalable/apps/samefold-desktop.svg
+Terminal=false
+Categories=Utility;Network;FileTransfer;
+Keywords=Sync;Files;Folder;Share;
+StartupWMClass=samefold-desktop
