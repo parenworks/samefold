@@ -20,7 +20,7 @@
                 #:visible-content #:path-of #:kept-versions #:kept-content #:clear-kept #:read-file #:write-file
                 #:file-status #:safe-name-p #:hash-content #:left-out #:left-out-p #:left-out-by #:*ignore-file*
                 #:rules #:rule-line #:rule-keep #:parse-rule)
-  (:export #:service #:start-service #:stop-service #:*port*))
+  (:export #:service #:start-service #:stop-service #:*port* #:web-to-save))
 (in-package #:samefold/service)
 
 (defparameter *port* 21520)
@@ -100,6 +100,9 @@
    (events-lock :initform (sb-thread:make-mutex :name "events") :reader events-lock)
    (event-number :initform 0 :accessor event-number)
    (followers :initform '() :accessor followers)
+   (watchers :initform 0 :accessor watchers :documentation "Web pages that are open.")
+   (latest :initform nil :accessor latest :documentation "The last state that was sent, as text.")
+   (web :initform nil :accessor web)
    (changed :initform t :accessor changed-p)
    (running :initform t :accessor running-p)
    (lock :initform (sb-thread:make-mutex :name "service") :reader lock)
@@ -107,6 +110,8 @@
    (listener :initform nil :accessor listener)
    (control :initform nil :accessor control)
    (threads :initform '() :accessor threads)))
+
+(defgeneric web-to-save (web) (:method ((web null)) 'null))
 
 (defmacro locked ((service) &body body) `(sb-thread:with-recursive-lock ((lock ,service)) ,@body))
 
@@ -163,6 +168,7 @@
     (let* ((path (sb-ext:native-namestring (settings-file service))) (new (concatenate 'string path ".new"))
            (text (json:stringify
                   (object "name" (own-name service) "kind" (own-kind service) "port" (port service)
+                          "web" (web-to-save (web service))
                           "paused" (and (paused service) t) "declined" (items (declined service))
                           "folders" (items (loop for folder in (folders service)
                                                  collect (object "id" (shared-id folder) "name" (shared-name folder)
@@ -186,6 +192,7 @@
               (own-kind service) (plain-kind (get-text settings "kind"))
               (port service) (let ((port (gethash "port" settings))) (if (typep port '(integer 1 65535)) port *port*))
               (paused service) (eq t (gethash "paused" settings))
+              (web service) (uiop:symbol-call :samefold/web :load-web service (gethash "web" settings))
               (declined service) (get-items settings "declined")
               (devices service)
               (loop for device in (get-items settings "devices")
@@ -679,7 +686,8 @@ Tailscale's. Samefold does not answer calls from the open internet."
                   (usocket:address-in-use-error ()
                     (refuse 'samefold-error "Port ~D is already in use." (port service)))))
           (save-settings service)
-          (uiop:symbol-call :samefold/control :open-control service))
+          (uiop:symbol-call :samefold/control :open-control service)
+          (uiop:symbol-call :samefold/web :open-web service))
         (run-thread service "listener" (lambda () (answer-calls service)))
         (run-thread service "housekeeping" (lambda () (keep-house service)))
         service))))
@@ -693,6 +701,7 @@ Tailscale's. Samefold does not answer calls from the open internet."
     (ignore-errors (sb-bsd-sockets:socket-shutdown (usocket:socket (listener service)) :direction :io))
     (ignore-errors (usocket:socket-close (listener service))))
   (uiop:symbol-call :samefold/control :close-control service)
+  (uiop:symbol-call :samefold/web :close-web service)
   (let ((end (+ (get-internal-real-time) (* 4 internal-time-units-per-second))))
     (dolist (thread (threads service))
       (unless (eq thread sb-thread:*current-thread*)

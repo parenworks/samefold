@@ -7,7 +7,7 @@ Files will go straight from one to another, with no account and no central serve
 It is part of [[https://paren.works/][Paren.Works]].
 
 *In development. Use it only with files you have another copy of.* It shares folders
-between Linux computers, from a desktop app or the command line. It has only been
+between Linux computers, from a desktop app, a web page or the command line. It has only been
 tried with test files.
 
 - [[file:PROTOCOL.org][Protocol draft]]
@@ -46,8 +46,24 @@ Open Samefold on both and choose "Add a device" on both. On one of them, pick th
 or type its address. Check that both show the same six digits. Then share a folder and
 choose who gets it. The other device is asked where to keep it.
 
-A computer without the desktop app can do the same with the commands in
-=samefold help=.
+* The web page
+
+For a computer without the desktop app, such as Linux inside Windows (WSL):
+
+#+begin_src sh
+samefold web on          # asks for a password, then says where the page is
+samefold web tailscale   # also answers on this computer's Tailscale address
+samefold web off
+#+end_src
+
+It has everything the desktop app has. Files are downloaded instead of opened. It is off
+until you set a password, and normally answers only this computer. Tailscale encrypts its
+own traffic. The page is not offered on other networks, because there it would not be
+encrypted. A phone on your Tailscale network can use it too.
+
+The commands in =samefold help= do most of the same things without a page.
+
+* What to know
 
 - It listens on TCP port 21520, and only answers calls from home and private networks,
   Tailscale included. A device that has not been approved is only heard while you are
@@ -81,6 +97,7 @@ folders, and connects only to this machine.
 ./run-tests            # includes 4,000 simulated runs
 trial/kill-test.py     # kills the real program while files are edited
 desktop/bin/test       # drives the desktop app, partly against real services
+uv run --no-project --with playwright python web/test.py   # the web page, in Chromium
 #+end_src
 
 * Website

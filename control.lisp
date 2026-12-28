@@ -355,6 +355,27 @@ REQUEST-TABLE is the request itself."
 
 (define-request "nudge" (service) (nudge service))
 
+(define-request "web" (service (on :any) (password :any) (reach :any))
+  (let ((changes (append (when (member on '(t nil)) (when (nth-value 1 (gethash "on" request-table)) (list :on on)))
+                         (when (stringp password) (list :password password)) (when (stringp reach) (list :reach reach)))))
+    (if changes
+        (apply #'uiop:symbol-call :samefold/web :set-web service changes)
+        (uiop:symbol-call :samefold/web :web-status service))))
+
+(define-request "places" (service path)
+  ;; Folders inside PATH, for a page that has no file chooser.
+  (let* ((path (full-path path)) (names '()))
+    (unless (file-status path) (refuse 'samefold-error "There is no folder ~A" path))
+    (handler-case
+        (samefold::map-folder (lambda (name)
+                                (when (and (char/= #\. (char name 0)) (< (length names) 2000)
+                                           (let ((status (file-status (concatenate 'string path name)))) (and status (eq :folder (samefold::kind status)))))
+                                  (push name names)))
+                              path)
+      (sb-posix:syscall-error () (refuse 'samefold-error "~A cannot be opened." path)))
+    (object "path" path "up" (if (string= path "/") 'null (subseq path 0 (1+ (position #\/ path :from-end t :end (1- (length path))))))
+            "folders" (items (sort names #'string-lessp)))))
+
 (define-request "nearby" (service)
   (object "devices"
           (items
@@ -571,9 +592,10 @@ REQUEST-TABLE is the request itself."
                          do (let ((rate (- (bytes-moved session) (counted session))))
                               (setf (counted session) (bytes-moved session))
                               (unless (= rate (rate session)) (setf (rate session) rate) (note-change service)))))
-                 (when (and (changed-p service) (followers service))
+                 (when (and (changed-p service) (or (followers service) (plusp (watchers service))))
                    (setf (changed-p service) nil)
                    (let ((text (json:stringify (object "state" (state service)))))
+                     (unless (equal text (latest service)) (setf (latest service) text))
                      (dolist (client (locked (service) (copy-list (followers service))))
                        (unless (string= text (last-sent client))
                          (handler-case (progn (send-line client text) (setf (last-sent client) text))

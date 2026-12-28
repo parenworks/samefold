@@ -87,6 +87,35 @@
       (ignore-errors (ask "do" "pair-stop")))
     finished))
 
+(defun read-password (prompt)
+  "Read a line without showing it."
+  (flet ((echo (how) (ignore-errors (uiop:run-program (list "stty" how) :input :interactive :error-output nil))))
+    (format t "~A" prompt)
+    (finish-output)
+    (echo "-echo")
+    (unwind-protect (or (read-line *standard-input* nil) (fail "No password was given."))
+      (echo "echo")
+      (terpri))))
+
+(defun new-password ()
+  (let ((password (read-password "New password for the web page, at least ten characters: ")))
+    (unless (string= password (read-password "Once more: ")) (fail "Those were not the same."))
+    password))
+
+(defun web (&optional what)
+  (let ((status (ask "do" "web")))
+    (setf status
+          (cond ((null what) status)
+                ((string= what "off") (ask "do" "web" "on" nil))
+                ((string= what "password") (ask "do" "web" "password" (new-password)))
+                ((member what '("on" "tailscale") :test #'string=)
+                 (apply #'ask "do" "web" "on" t "reach" (if (string= what "on") "here" "tailscale")
+                        (unless (eq t (gethash "password" status)) (list "password" (new-password)))))
+                (t (fail "Use web on, off, tailscale or password."))))
+    (if (eq t (gethash "on" status))
+        (say "The web page is at ~{~A~^ and ~}" (coerce (gethash "addresses" status) 'list))
+        (say "The web page is off."))))
+
 (defun accept-offer (name place)
   (let ((offer (find name (gethash "offers" (ask "do" "state")) :key (lambda (offer) (gethash "name" offer)) :test #'string-equal)))
     (unless offer (fail "No device offers a folder called ~A." name))
@@ -118,6 +147,10 @@
   samefold accept FOLDER PLACE     take a folder another device offers, and where to put it
   samefold leave-out FOLDER [LINE] what a folder leaves out, or leave out one thing more
   samefold name NAME               what other devices call this one
+  samefold web                     where to open the web page, if it is on
+  samefold web on | off            turn it on, for this computer only. Asks for a password
+  samefold web tailscale           the same, for your Tailscale network too
+  samefold web password            choose a new one, and log every browser out
   samefold pause | resume
 
 ADDRESS is HOST or HOST:PORT.")
@@ -145,6 +178,7 @@ ADDRESS is HOST or HOST:PORT.")
                          (loop for line across (gethash "lines" rules) do (say "  ~A" line))
                          (say "Left out here now: ~D" (gethash "count" rules))
                          (loop repeat 20 for left across (gethash "left" rules) do (say "    ~A" (gethash "name" left)))))
+                      ((is "web" 0) (web first))
                       ((is "name" 1) (ask "do" "rename" "name" first) (say "This device is now ~A." first))
                       ((is "pause" 0) (ask "do" "pause" "on" t) (say "Paused."))
                       ((is "resume" 0) (ask "do" "pause" "on" nil) (say "Running."))
