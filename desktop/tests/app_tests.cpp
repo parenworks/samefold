@@ -143,6 +143,11 @@ class AppTests : public QObject {
     void click(const QString &text) {
         QQuickItem *item = nullptr;
         QTRY_VERIFY2((item = find(top(), text)), qPrintable("There is no button called " + text));
+        // A sheet that has just opened may still be moving into place.
+        for (QPointF before(-1, -1), now; (now = item->mapToScene({})) != before; before = now) {
+            QTest::qWait(60);
+            if (!(item = find(top(), text))) return click(text);
+        }
         QTest::mouseClick(m_window, Qt::LeftButton, {}, item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
         QTest::qWait(120);
     }
