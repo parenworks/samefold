@@ -11,7 +11,7 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Svg Test)
 
-add_library(app_core STATIC src/service.cpp src/service.h src/theme.cpp src/theme.h)
+add_library(app_core STATIC src/service.cpp src/service.h src/theme.cpp src/theme.h src/window.h)
 target_include_directories(app_core PUBLIC src)
 target_link_libraries(app_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
 target_compile_options(app_core PUBLIC -Wall -Wextra)

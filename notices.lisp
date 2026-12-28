@@ -31,31 +31,50 @@ long as the same thing is waiting."
                                       "text" "Both versions are safe. Open Samefold to choose one.")))))
 
 (defun grouped (needs)
-  "NEEDS as (TITLE TEXT), with several files that have two versions in one."
+  "NEEDS as (TITLE TEXT ABOUT), with several files that have two versions in one. ABOUT
+is the folder and name of a single file, or NIL."
   (let ((files (remove "versions" needs :key (lambda (need) (gethash "kind" need)) :test-not #'string=))
         (others (remove "versions" needs :key (lambda (need) (gethash "kind" need)) :test #'string=)))
-    (append (loop for need in others collect (list (gethash "title" need) (gethash "text" need)))
+    (append (loop for need in others collect (list (gethash "title" need) (gethash "text" need) nil))
             (cond ((null files) '())
-                  ((null (rest files)) (list (list (gethash "title" (first files)) (gethash "text" (first files)))))
+                  ((null (rest files)) (list (list (gethash "title" (first files)) (gethash "text" (first files))
+                                                      (list (gethash "folder" (first files)) (gethash "name" (first files))))))
                   (t (list (list (format nil "~D files were changed on two devices" (length files))
-                                 "Every version is safe. Open Samefold to choose.")))))))
+                                 "Every version is safe. Open Samefold to choose." nil)))))))
 
 (defun escape-markup (text)
   (with-output-to-string (out)
     (loop for char across text
           do (case char (#\& (write-string "&amp;" out)) (#\< (write-string "&lt;" out)) (#\> (write-string "&gt;" out)) (t (write-char char out))))))
 
-(defvar *show* 'show-on-desktop "A function of a title and a text. Tests replace it.")
+(defvar *show* 'show-on-desktop
+  "A function of a title, a text, and the folder and file it is about, or NIL. Tests replace it.")
 
-(defun show-on-desktop (title text)
-  "Show a notice if this computer has a desktop that takes them. Without one, do nothing."
-  (flet ((run (&rest command)
-           (ignore-errors (uiop:run-program (list* "timeout" "5" command) :output :string :ignore-error-status nil))))
-    (let ((abilities (run "busctl" "--user" "call" "org.freedesktop.Notifications" "/org/freedesktop/Notifications"
+(defun desktop-app ()
+  "The desktop app beside this program, or NIL if it is not installed."
+  (let ((path (merge-pathnames "samefold-desktop" (uiop:pathname-directory-pathname sb-ext:*runtime-pathname*))))
+    (and (probe-file path) (sb-ext:native-namestring path))))
+
+(defun show-on-desktop (title text about)
+  "Show a notice if this computer has a desktop that takes them. Without one, do
+nothing. Clicking it opens the desktop app."
+  (labels ((run (seconds &rest command)
+             (ignore-errors (uiop:run-program (list* "timeout" (princ-to-string seconds) command) :output '(:string :stripped t))))
+           (show (abilities)
+             (let* ((app (and (search "\"actions\"" abilities) (desktop-app)))
+                    (text (if (search "\"body-markup\"" abilities) (escape-markup text) text))
+                    (common (list "notify-send" "--app-name=Samefold" "--icon=samefold-desktop" "--expire-time=15000"
+                                  "--hint=string:desktop-entry:samefold-desktop")))
+               (if app
+                   ;; This waits until the notice has gone, and then says whether it was clicked.
+                   (when (equal "default" (apply #'run 3600 (append common (list "--action=default=Open" "--" title text))))
+                     ;; Under its own name, so that it does not stop when the service does.
+                     (apply #'run 10 "systemd-run" "--user" "--quiet" "--collect" app
+                            (if about (cons "--file" about) '("--home"))))
+                   (apply #'run 5 (append common (list "--" title text)))))))
+    (let ((abilities (run 5 "busctl" "--user" "call" "org.freedesktop.Notifications" "/org/freedesktop/Notifications"
                           "org.freedesktop.Notifications" "GetCapabilities")))
-      (when abilities
-        (run "notify-send" "--app-name=Samefold" "--icon=samefold-desktop" "--" title
-             (if (search "\"body-markup\"" abilities) (escape-markup text) text))))))
+      (when abilities (sb-thread:make-thread #'show :arguments (list abilities) :name "notice")))))
 
 (defun noticed-file (service) (merge-pathnames "noticed" (home service)))
 
@@ -82,7 +101,7 @@ been told is kept in a file, so that a restart does not say it again."
            (with-open-file (out (noticed-file service) :direction :output :if-exists :supersede :external-format :utf-8)
              (dolist (key (told service)) (write-line (substitute #\Space #\Newline key) out)))
            (when (and new (tells service))
-             (loop for (title text) in (grouped new) do (funcall *show* title text)))))))
+             (loop for (title text about) in (grouped new) do (funcall *show* title text about)))))))
 
 (define-request "tell-me" (service (on :any))
   (setf (tells service) (eq on t))

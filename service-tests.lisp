@@ -338,7 +338,7 @@
 (test a-person-is-told-once
   (with-services (a b)
     (let ((said '()) (lock (sb-thread:make-mutex)))
-      (setf samefold/control::*show* (lambda (title text) (sb-thread:with-mutex (lock) (push (list title text) said))))
+      (setf samefold/control::*show* (lambda (title text about) (sb-thread:with-mutex (lock) (push (list title text about) said))))
       (flet ((heard (text) (count-if (lambda (one) (search text (first one))) (sb-thread:with-mutex (lock) said))))
         (introduce a b)
         (dotimes (i 4) (put "one" (format nil "~D.txt" i) "same"))

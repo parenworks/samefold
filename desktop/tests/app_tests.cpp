@@ -20,6 +20,7 @@
 
 #include "service.h"
 #include "theme.h"
+#include "window.h"
 
 namespace {
 
@@ -157,6 +158,17 @@ class AppTests : public QObject {
         if (folder.isEmpty()) return;
         QTest::qWait(350);
         m_window->grabWindow().save(folder + "/" + name + ".png");
+    }
+
+    // Nothing that is shown may reach past the window's edge.
+    void fits(QQuickItem *item, const QString &where) {
+        if (!item->isVisible() || item->opacity() == 0 || item->inherits("QQuickToolTip")) return;
+        if (item->inherits("QQuickText") || item->inherits("QQuickAbstractButton")) {
+            const auto right = item->mapToScene(QPointF(item->width(), 0)).x();
+            QVERIFY2(right <= m_window->width() + 1, qPrintable(where + ": " + item->property("text").toString() + QString(" ends at %1 of %2").arg(right).arg(m_window->width())));
+        }
+        if (item->clip() && item->width() <= m_window->width() && item->objectName() == "wire") return;
+        for (auto *child : item->childItems()) fits(child, where);
     }
 
 private slots:
@@ -299,6 +311,26 @@ private slots:
         QCOMPARE(m_window->property("page").toString(), "folder");
     }
 
+    void onlyOneWindow() {
+        showInvented();
+        m_fake->replies["file"] = object(conflict);
+        const auto place = m_directory->filePath("window");
+        QVERIFY(!Window::tell(place, {"", ""}));
+        Window alone(place, m_window);
+        click("Settings");
+        // Another start of the app, as a click on a notice does.
+        QProcess second;
+        auto environment = QProcessEnvironment::systemEnvironment(); environment.insert("SAMEFOLD_HOME", m_directory->path()); second.setProcessEnvironment(environment);
+        second.start(QCoreApplication::applicationDirPath() + "/samefold-desktop", {"--file", "notes", "Garden plan.org"});
+        QTRY_COMPARE_WITH_TIMEOUT(second.state(), QProcess::NotRunning, 8000);
+        QCOMPARE(second.exitCode(), 0);
+        QTRY_VERIFY(shows("Which version do you want?"));
+        QCOMPARE(m_window->property("file").toString(), "Garden plan.org");
+        second.start(QCoreApplication::applicationDirPath() + "/samefold-desktop", {});
+        QTRY_COMPARE_WITH_TIMEOUT(second.state(), QProcess::NotRunning, 8000);
+        QTRY_COMPARE(m_window->property("page").toString(), "home");
+    }
+
     void settings() {
         showInvented();
         QCOMPARE(m_window->title(), "(1) Samefold");
@@ -429,6 +461,25 @@ private slots:
         click("Compare"); QTRY_VERIFY(shows("Which version")); picture("light-conflict");
         m_window->resize(1040, 720); m_window->setProperty("appearance", 2); picture("small-conflict");
         QTest::keyClick(m_window, Qt::Key_Escape); QTest::qWait(100); picture("small-home");
+    }
+
+    void tiledBesideAnotherWindow() {
+        auto state = invented();
+        state["offers"] = QJsonArray{object("{'device': 'shelf', 'folder': 'films', 'name': 'Films', 'have': false}")};
+        showInvented(state);
+        m_fake->replies["file"] = object(conflict);
+        m_fake->replies["rules"] = object("{'groups': [{'name': 'Files the system makes', 'why': 'Folder pictures and settings that mean nothing on another device.', 'lines': ['x'], 'on': true}], 'lines': ['*.raw'], 'count': 1, 'left': [{'name': 'Exports/a long name that goes on for quite a while.raw', 'line': '*.raw'}]}");
+        for (int width : {960, 640, 430}) {
+            m_window->resize(width, 700);
+            QTest::qWait(150);
+            const auto look = [&](const QString &name) { QTest::qWait(150); fits(top(), name + QString::number(width)); picture(QString("tiled-%1-%2").arg(width).arg(name)); };
+            click("Home"); look("home");
+            click("Changes"); QVERIFY(shows("Find a file") || find(top(), "Harbour at dawn.jpg, Received from Studio")); look("changes");
+            click("Garden plan.org, Two versions"); QTRY_VERIFY(shows("Which version do you want?")); look("versions");
+            click("Notes"); look("folder"); click("Files to leave out"); QTRY_VERIFY(shows("never deletes it")); look("rules");
+            click("Studio, connected"); look("device");
+            click("Settings"); QTest::qWait(250); look("settings"); QTest::keyClick(m_window, Qt::Key_Escape); QTest::qWait(250);
+        }
     }
 
     void theServiceComingAndGoing() {

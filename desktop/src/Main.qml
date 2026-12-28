@@ -8,7 +8,14 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: win
     width: 1360; height: 850
-    minimumWidth: 1040; minimumHeight: 720
+    minimumWidth: 420; minimumHeight: 420
+
+    // Tiled beside another window there is no room for three columns. First the changes
+    // and the page take turns, and then the left column shrinks to its icons.
+    readonly property bool compact: width < 1000
+    readonly property bool slim: width < 720
+    property bool listing: false
+    readonly property bool showList: !compact || (page !== "file" && (listing || filter !== "all"))
     visible: true
     title: needed ? "(" + needed + ") Samefold" : "Samefold"
     color: paper
@@ -66,6 +73,7 @@ ApplicationWindow {
         if (!ready) {
             ready = true
             if (!folders.length && !devices.length) welcome.open()
+            else if (asked) visit(asked[0], asked[1])
         }
         if (page === "file" || page === "rules") refreshFile.restart()
     }
@@ -110,13 +118,13 @@ ApplicationWindow {
     }
 
     function go(where: string, what: string): void {
-        page = where; subject = what; file = ""; detail = null; rules = null
+        page = where; subject = what; file = ""; detail = null; rules = null; listing = false
         filter = "all"
         scroll.ScrollBar.vertical.position = 0
     }
     function list(which: string): void { if (page !== "folder") go("home", ""); filter = which }
     function openFile(inFolder: string, name: string): void {
-        page = "file"; subject = inFolder; file = name; detail = null
+        page = "file"; subject = inFolder; file = name; detail = null; listing = false
         scroll.ScrollBar.vertical.position = 0
         look()
     }
@@ -178,6 +186,13 @@ ApplicationWindow {
             else if (path) ask("share", {path: path}, reply => added(reply.folder))
         })
     }
+    // Asked for by a notice that was clicked, or by starting the app a second time.
+    property var asked: null
+    function visit(folder: string, name: string): void {
+        if (!ready) { asked = [folder, name]; return }
+        for (const sheet of [typing, giving, renaming, settings, addressing, asking, leavingOut, help, welcome]) sheet.close()
+        if (folder && folders.some(f => f.id === folder)) openFile(folder, name); else go("home", "")
+    }
     function added(folder: string): void { go("folder", folder); if (devices.length) giving.start(folder) }
     function openPath(path: string): void { if (!samefold.open(path)) note.say("Samefold doesn't open programs or links. Use \"Show in folder\".") }
 
@@ -219,15 +234,16 @@ ApplicationWindow {
         Accessible.name: text + (count ? ", " + count : "")
         background: Rectangle { radius: 7; color: item.current ? "#4a2b38" : item.hovered ? "#2a1f30" : "transparent"
             border.color: item.visualFocus ? "#ff8f73" : "transparent" }
+        ToolTip.visible: win.slim && hovered; ToolTip.text: text; ToolTip.delay: 300
         contentItem: RowLayout {
             spacing: 12
-            Glyph { Layout.leftMargin: 4; name: item.glyph; ink: item.current ? "#ffb8a3" : "#c9bdc9"; size: 19 }
-            Caption { Layout.fillWidth: true; text: item.text; color: item.current ? "#ffffff" : "#e6dbe4"; elide: Text.ElideRight; wrapMode: Text.NoWrap }
-            Dot { visible: item.dot >= 0; on: item.dot === 1; lit: "#7ee0c4"; Layout.rightMargin: 4 }
-            Caption { visible: !!item.count; text: item.count; color: item.countTone; font.family: win.mono; font.pixelSize: 12; Layout.rightMargin: 4 }
+            Glyph { Layout.leftMargin: win.slim ? 0 : 4; Layout.fillWidth: win.slim; name: item.glyph; ink: item.current ? "#ffb8a3" : "#c9bdc9"; size: 19 }
+            Caption { visible: !win.slim; Layout.fillWidth: true; text: item.text; color: item.current ? "#ffffff" : "#e6dbe4"; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+            Dot { visible: item.dot >= 0 && !win.slim; on: item.dot === 1; lit: "#7ee0c4"; Layout.rightMargin: 4 }
+            Caption { visible: !!item.count && !win.slim; text: item.count; color: item.countTone; font.family: win.mono; font.pixelSize: 12; Layout.rightMargin: 4 }
         }
     }
-    component RailHeading: Caption { color: "#a99cab"; font.family: win.mono; font.pixelSize: 12; font.capitalization: Font.AllUppercase; font.letterSpacing: 1.3
+    component RailHeading: Caption { visible: !win.slim; color: "#a99cab"; font.family: win.mono; font.pixelSize: 12; font.capitalization: Font.AllUppercase; font.letterSpacing: 1.3
         Layout.topMargin: 20; Layout.bottomMargin: 4; Layout.leftMargin: 10 }
 
     component Toggle: AbstractButton {
@@ -243,6 +259,7 @@ ApplicationWindow {
     component Field: TextField {
         id: field
         Layout.fillWidth: true
+        implicitWidth: 100      // Otherwise the words inside it decide how wide it is.
         implicitHeight: 42; leftPadding: 13
         color: win.ink; placeholderTextColor: win.muted
         selectionColor: win.coral; selectedTextColor: win.paper
@@ -261,22 +278,25 @@ ApplicationWindow {
         // Folders and devices
         Rectangle {
             Layout.fillHeight: true
-            Layout.preferredWidth: 236
+            Layout.preferredWidth: win.slim ? 62 : 236
             color: win.rail
             gradient: Gradient { GradientStop { position: 0; color: win.light ? "#3a2433" : "#24151f" } GradientStop { position: 0.45; color: win.rail } }
             ColumnLayout {
-                anchors { fill: parent; margins: 14 }
+                anchors { fill: parent; margins: win.slim ? 9 : 14 }
                 spacing: 3
-                Image { source: "logo.svg"; sourceSize.height: 30; Layout.topMargin: 10; Layout.leftMargin: 6; Layout.bottomMargin: 16 }
-                Primary { Layout.fillWidth: true; text: "Add a folder"; glyph: "plus"; fill: "#ff8f73"; ink: "#1b141f"; onClicked: win.share() }
+                Image { visible: win.slim; source: "samefold-desktop.svg"; sourceSize.height: 32; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 8; Layout.bottomMargin: 14 }
+                Image { visible: !win.slim; source: "logo.svg"; sourceSize.height: 30; Layout.topMargin: 10; Layout.leftMargin: 6; Layout.bottomMargin: 16 }
+                Primary { Layout.fillWidth: true; text: win.slim ? "" : "Add a folder"; hint: "Add a folder"; glyph: "plus"; fill: "#ff8f73"; ink: "#1b141f"; onClicked: win.share() }
                 ScrollView {
                     id: places
+                    clip: true
                     Layout.fillWidth: true; Layout.fillHeight: true; Layout.topMargin: 12
                     contentWidth: availableWidth
                     ColumnLayout {
                         width: places.availableWidth
                         spacing: 3
-                        RailItem { text: "Home"; glyph: "home"; current: win.page === "home" && win.filter === "all"; onClicked: win.go("home", "") }
+                        RailItem { text: "Home"; glyph: "home"; current: win.page === "home" && win.filter === "all" && !win.listing; onClicked: win.go("home", "") }
+                        RailItem { visible: win.compact; text: "Changes"; glyph: "lists"; current: win.listing; onClicked: { win.go("home", ""); win.listing = true } }
                         RailItem { text: "Needs you"; glyph: "both"; count: win.needed || ""; countTone: "#ffc383"; current: win.page === "home" && win.filter === "conflict"
                             onClicked: { win.go("home", ""); win.filter = "conflict" } }
                         RailItem { text: "Removed files"; glyph: "restore"; current: win.page === "home" && win.filter === "removed"
@@ -299,18 +319,20 @@ ApplicationWindow {
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#41333f" }
                 RowLayout {
                     Layout.topMargin: 6
-                    Glyph { name: win.own.kind; ink: "#c9bdc9"; Layout.leftMargin: 8 }
-                    Caption { text: win.own.name; color: "#e6dbe4"; font.pixelSize: 14; Layout.fillWidth: true; Layout.leftMargin: 4; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                    Glyph { visible: !win.slim; name: win.own.kind; ink: "#c9bdc9"; Layout.leftMargin: 8 }
+                    Caption { visible: !win.slim; text: win.own.name; color: "#e6dbe4"; font.pixelSize: 14; Layout.fillWidth: true; Layout.leftMargin: 4; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                     ActionButton { glyph: "gear"; ink: "#c9bdc9"; hint: "Settings"; onClicked: settings.start() }
-                    ActionButton { glyph: win.light ? "moon" : "today"; ink: "#c9bdc9"; hint: win.light ? "Use dark colours" : "Use light colours"; onClicked: win.appearance = win.light ? 2 : 1 }
+                    ActionButton { glyph: win.light ? "moon" : "today"; ink: "#c9bdc9"; visible: !win.slim; hint: win.light ? "Use dark colours" : "Use light colours"; onClicked: win.appearance = win.light ? 2 : 1 }
                 }
             }
         }
 
         // What changed
         Rectangle {
+            visible: win.showList
             Layout.fillHeight: true
-            Layout.preferredWidth: 316
+            Layout.fillWidth: win.compact
+            Layout.preferredWidth: win.compact ? -1 : 316
             color: win.panel
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: win.edge }
             ColumnLayout {
@@ -375,6 +397,7 @@ ApplicationWindow {
 
         // What it means
         ColumnLayout {
+            visible: !win.compact || !win.showList
             Layout.fillWidth: true; Layout.fillHeight: true
             spacing: 0
             ScrollView {
@@ -385,8 +408,8 @@ ApplicationWindow {
                 contentHeight: view.implicitHeight + 100
                 Loader {
                     id: view
-                    x: 52; y: 46
-                    width: Math.min(scroll.availableWidth - 104, 820)
+                    x: win.slim ? 22 : 52; y: win.slim ? 28 : 46
+                    width: Math.min(scroll.availableWidth - 2 * x, 820)
                     active: win.ready
                     sourceComponent: win.page === "folder" && win.folder ? folderPage : win.page === "rules" ? (win.rules ? rulesPage : null) : win.page === "device" && win.device ? devicePage
                         : win.page === "file" ? (win.detail ? (win.detail.versions.length > 1 ? conflictPage : filePage) : null) : homePage
@@ -398,7 +421,7 @@ ApplicationWindow {
                 RowLayout {
                     anchors { fill: parent; leftMargin: 20; rightMargin: 12 }
                     spacing: 9
-                    Dot { on: win.ready && samefold.connected && !win.paused && win.connected > 0 }
+                    Dot { Layout.preferredWidth: 8; on: win.ready && samefold.connected && !win.paused && win.connected > 0 }
                     Caption { Layout.fillWidth: true; color: win.muted; font.family: win.mono; font.pixelSize: 12; elide: Text.ElideRight; wrapMode: Text.NoWrap
                         text: !samefold.connected ? "Starting" : win.paused ? "Paused. Your changes wait on this device."
                             : win.waiting ? "Bringing in " + win.many(win.waiting, "change", "changes")
@@ -440,16 +463,19 @@ ApplicationWindow {
         implicitHeight: strip.implicitHeight + 32
         border.color: Qt.alpha(win.gold, 0.55)
         color: Qt.tint(win.raised, Qt.alpha(win.gold, 0.08))
-        RowLayout {
+        GridLayout {
             id: strip
             anchors { fill: parent; margins: 16; leftMargin: 20 }
-            spacing: 16
+            columnSpacing: 16; rowSpacing: 12
+            columns: attention.width < 480 ? 2 : 4
             Glyph { name: attention.glyph; ink: win.gold; size: 26 }
             ColumnLayout { spacing: 2
                 Caption { Layout.fillWidth: true; text: attention.heading; weight: 600; font.pixelSize: 16 }
                 Quiet { Layout.fillWidth: true; text: attention.text } }
-            Outline { visible: !!attention.no; text: attention.no; onClicked: attention.refused() }
-            Outline { visible: !!attention.yes; text: attention.yes; edge: win.gold; ink: win.gold; onClicked: attention.accepted() }
+            Item { visible: strip.columns === 2 && (!!attention.yes || !!attention.no); implicitWidth: 1; implicitHeight: 1 }
+            RowLayout { spacing: 10; visible: !!attention.yes || !!attention.no
+                Outline { visible: !!attention.no; text: attention.no; onClicked: attention.refused() }
+                Outline { visible: !!attention.yes; text: attention.yes; edge: win.gold; ink: win.gold; onClicked: attention.accepted() } }
         }
     }
 
@@ -602,10 +628,9 @@ ApplicationWindow {
         Layout.fillWidth: true
         spacing: 0
         RowLayout {
-            Layout.preferredHeight: 62; spacing: 14
+            Layout.minimumHeight: 62; spacing: 14
             Glyph { name: sharing.glyph; ink: sharing.on ? win.coral : win.muted; size: 22; Layout.leftMargin: 4 }
-            ColumnLayout { spacing: 1; Caption { text: sharing.label; weight: 600 } Quiet { text: sharing.detail } }
-            Item { Layout.fillWidth: true }
+            ColumnLayout { spacing: 1; Caption { Layout.fillWidth: true; text: sharing.label; weight: 600 } Quiet { Layout.fillWidth: true; text: sharing.detail } }
             Toggle { checkable: false; checked: sharing.on; Accessible.name: sharing.label; onClicked: sharing.flipped(); Layout.rightMargin: 4 }
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }
@@ -625,13 +650,13 @@ ApplicationWindow {
             Title { text: win.folder?.name ?? ""; Layout.topMargin: 12; Layout.fillWidth: true }
             Caption { text: win.tilde(win.folder?.path ?? ""); color: win.muted; font.family: win.mono; font.pixelSize: 14; Layout.topMargin: 8; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
             FolderAttention { modelData: win.folder ?? {name: "", problem: "", held: []} }
-            RowLayout { Layout.topMargin: 24; spacing: 10
+            Flow { Layout.fillWidth: true; Layout.topMargin: 24; spacing: 10
                 Primary { text: "Open folder"; glyph: "folder"; onClicked: win.openPath(win.folder.path) }
                 Outline { text: win.filter === "removed" ? "Changes" : "Removed files"; glyph: win.filter === "removed" ? "refresh" : "restore"
                     onClicked: win.filter = win.filter === "removed" ? "all" : "removed" }
                 Outline { text: "Stop sharing"; onClicked: asking.start("Stop sharing " + win.folder.name + "?",
                     "Your files stay where they are, here and on your other devices. Changes will no longer cross.", "Stop sharing", "unshare", {folder: win.folder.id}) } }
-            RowLayout { Layout.topMargin: 32; spacing: 20; uniformCellSizes: true
+            GridLayout { Layout.topMargin: 32; columnSpacing: 20; rowSpacing: 14; columns: win.slim ? 2 : 3; uniformCellWidths: true
                 Fact { label: "Files"; value: win.many(win.folder?.files ?? 0, "file", "files") } Fact { label: "Size"; value: win.size(win.folder?.bytes ?? 0) } Fact { label: "Kept after removal"; value: "30 days" } }
             AbstractButton {
                 id: leaving
@@ -750,7 +775,7 @@ ApplicationWindow {
                 Fact { label: other.device.on ? "Address" : "Last address"; value: other.device.host || other.device.address || other.device.last || "Not known" }
                 Fact { label: "Encrypted"; value: "Yes, always" } }
             Quiet { visible: !!other.device.trouble; Layout.topMargin: 12; Layout.fillWidth: true; text: "Last try: " + other.device.trouble }
-            RowLayout { Layout.topMargin: 26; spacing: 10
+            Flow { Layout.fillWidth: true; Layout.topMargin: 26; spacing: 10
                 Outline { text: "Rename"; onClicked: renaming.start(win.device) }
                 Outline { text: "Change address"; onClicked: addressing.start(win.device) }
                 Outline { text: "Remove device"; ink: win.gold; onClicked: asking.start("Remove " + win.device.name + "?",
@@ -775,7 +800,7 @@ ApplicationWindow {
                 text: filed.detail.there ? win.size(filed.detail.size) + ", last changed on " + win.deviceName(filed.detail.by) + (filed.detail.time ? ", " + win.when(filed.detail.time) : "")
                     : "Removed on " + win.deviceName(filed.gone?.by ?? filed.detail.by) + (filed.gone?.time ? ", " + win.when(filed.gone.time) : "") }
             Caption { visible: filed.detail.name.includes("/"); text: filed.detail.name; color: win.muted; font.family: win.mono; font.pixelSize: 13; Layout.topMargin: 8; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
-            RowLayout { Layout.topMargin: 24; spacing: 10; visible: filed.detail.there || filed.detail.kept.length
+            Flow { Layout.fillWidth: true; Layout.topMargin: 24; spacing: 10; visible: filed.detail.there || filed.detail.kept.length
                 Primary { text: filed.detail.there ? "Open file" : "Restore"; glyph: !filed.detail.there ? "restore" : win.isPicture(win.file) ? "image" : "text"
                     onClicked: filed.detail.there ? win.openPath(filed.detail.path) : filed.restore(filed.detail.kept[0]) }
                 Outline { text: "Show in folder"; visible: filed.detail.there; onClicked: samefold.showInFolder(filed.detail.path) }
@@ -862,7 +887,7 @@ ApplicationWindow {
         property string heading
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: 560
+        width: Math.min(560, win.width - 24)
         modal: true; focus: true
         padding: 30
         Overlay.modal: Rectangle { color: "#b3080509" }
