@@ -34,7 +34,7 @@ People on both devices must see the same digits before either approves."
              (unless (and (= type wanted) (= (length content) 32))
                (refuse 'pairing-failed "Unexpected message while pairing."))
              content)))
-    (let ((mine (ironclad:random-data 32)) (own (link-own link)) (peer (link-peer link)))
+    (let ((mine (random-bytes 32)) (own (link-own link)) (peer (link-peer link)))
       (if (link-initiator-p link)
           (progn
             (send-message link +commitment+ (commitment own peer mine))

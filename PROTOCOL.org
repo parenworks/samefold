@@ -1,7 +1,8 @@
 #+title: Samefold protocol, draft 0
 
-28 December 2026. The identity, connection and pairing sections are built and
-tested. Nothing that touches files is built yet.
+28 December 2026. Identity, connection, pairing and the rules for files are built.
+They have been tested in a simulator and between two folders on one computer, but
+not yet between two computers. The format can still change without notice.
 
 * Decisions so far
 
@@ -51,44 +52,70 @@ Tailscale addresses work as typed addresses. No public servers at first.
 
 * What is exchanged
 
-- hello: protocol version and features
-- folders: what each side shares, and how far through the other's list it is
-- changes: file entries newer than that point
-- want and block: request part of a file, and its contents
-- bye: a reason for closing
+The side that connected asks first. When it has finished it sends =your turn=, and
+the other side asks. Only the side that is asking changes its files.
 
-A file entry has its path, kind, size, time, executable flag, version vector,
-deleted flag, whole-file SHA-256 and block hashes. Blocks are fixed-size at
-first. Edits in place then send only what changed.
+| Type | Name      | Content                                                       |
+|------+-----------+---------------------------------------------------------------|
+|   10 | ask       | the last position seen: a record ID and a number              |
+|   11 | changes   | 1 if more follow, the record ID, the new number, file entries |
+|   12 | want      | a SHA-256 and where to start                                  |
+|   13 | block     | 1 if found, the file's size, and up to 512 KiB of it          |
+|   14 | your turn | nothing                                                       |
 
-A version vector counts the edits made on each device. It shows whether one
-version follows another or the two were made separately.
+A file entry is its name, its SHA-256 (empty for a deletion), its time in seconds
+and its edits. See =encoding.lisp= for how values become bytes.
+
+The edits count the changes made on each device. They show whether one version
+follows another or the two were made separately. A device is named by its record,
+not by its key. If the record is lost, counting starts again under a new name, so an
+old count is never taken for a new one.
 
 * Rules for never losing a file
 
-1. Two separate edits: keep both. One keeps the name and the other becomes a
-   conflict copy. Every device picks the same one.
-2. An edit beats a delete made separately.
-3. Write to a temporary file, check its hash, sync it to disk, then rename.
-4. Look again just before replacing. If the file changed locally, treat it as a
-   conflict.
-5. Replaced and deleted files go to a local versions folder first.
-6. Each shared folder has a marker. If it is missing, stop. An unplugged disk
-   must never look like a mass delete.
-7. Pause and ask before applying an unusually large delete.
-8. Refuse paths that leave the folder, including through symbolic links.
-9. Names that differ only in case, or that a system cannot store, are reported
-   and not overwritten.
+1. Two separate edits: keep both. The later time keeps the name, and the content
+   decides a tie, so every device picks the same one. The other becomes a conflict
+   copy named after its own content.
+2. A conflict copy starts a history of its own. It must not inherit the original's.
+3. An edit beats a delete made separately.
+4. Write to a private file, check its hash and sync it to disk. Then exchange it with
+   the visible file in one step, so the old content always has a place.
+5. Look at what came out of the exchange. If someone saved the file at the last
+   moment, their version gets a visible name.
+6. Replaced and deleted files go to =.samefold/kept= in the shared folder.
+7. A shared folder has a record. If it is missing, stop. An unplugged disk must not
+   look like a mass delete.
+8. Stop and ask before deleting ten files or more if that is over half the folder.
+9. Refuse names that leave the folder, and never follow a link.
+10. A number that another device has seen is safe on disk before it is sent.
 
-* How we test without Syncthing as a reference
+* What testing found
 
-- A simulator runs several devices with random edits, lost connections, wrong
-  clocks and crashes at every step. It checks that devices end up the same and
-  that no unsuperseded content is lost. A failure can be replayed from its seed.
-- The Android app is written in Kotlin from the specification. It is a second,
-  separate implementation, and both must pass the same example messages.
-- Throwaway folders only, until the simulator and a two-machine trial pass.
-  Sync is not a backup, so backups stay.
+Each of these was in the first version, and is fixed.
+
+- A stop between emptying the private file and recording it looked like success. The
+  next start then saw a missing file and told every device that it was deleted.
+- A conflict copy carried the original's edit counts. An older version could then
+  replace a newer edit of the copy.
+- Two files with the same content were remembered under one name. After that one was
+  deleted, other devices could not get the content.
+- Random names came from a generator saved in the built program, so every start
+  repeated them. They now come from the system.
+
+The simulator found the first three. Killing the real program found the last.
+
+* How we test
+
+- =simulator.lisp= runs two to four devices in memory with the real rules. People edit
+  files, connections drop, clocks jump and programs stop, before any step. At the end
+  all devices must match, and anything a person wrote must still be visible unless a
+  person replaced or deleted it. A failure repeats exactly from its seed.
+- The tests break three rules on purpose and check that the simulator notices.
+- =trial/kill-test.py= kills the real program with SIGKILL while files are edited.
+- Throwaway folders only, until a trial between two computers passes.
+- Later, a Kotlin version written from this document must pass the same examples.
+
+Sync is not a backup, so backups stay.
 
 * Programs
 
@@ -103,11 +130,24 @@ no sync logic, so all behave the same.
 - iPhone and iPad: iOS does not let an app run continuously in the background.
   Expect sync when the app is open and at times iOS chooses.
 
-* Open questions and gaps
+* Gaps
 
-- Failed pairing attempts are not counted yet, and approved devices are not saved.
-- How long to wait for a silent or slow device before giving up. The current code
-  waits for ever.
+- A silent device is waited for without limit. Failed pairing attempts are not
+  counted, and approved devices are only saved by the trial program.
+- Files are read into memory, so any over 256 MiB are left alone and reported.
+- The record only grows, and so does the kept folder. Both need clearing out.
+- Empty folders, permissions, links and the executable flag are not shared.
+- A folder and a file with the same name on two devices cannot be brought together.
+  Nothing is lost, but it is reported each time and not resolved.
+- Names that differ only in case, or in how accents are stored, are not checked. That
+  matters for Windows, macOS and Android.
+- A program that keeps a file open and writes to it after the exchange writes to the
+  kept version.
+- Loss of power is simulated, not tested on real disks.
+- Changes are found by looking through the folder, not by notices from the system.
+
+* Open questions
+
 - Blocks cut by content, so an insertion near the start sends less?
 - Encrypted copies on a machine you do not fully trust, such as a VPS?
 - Iroh as another way to connect?

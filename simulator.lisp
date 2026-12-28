@@ -1,0 +1,207 @@
+;;;; simulator.lisp - several devices, careless people and bad luck, in memory
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
+;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
+
+;;; The devices run the real rules over a store that lives in memory. Before any
+;;; step of the store, a person may change a file or the program may stop. A run
+;;; is decided by its seed, so a failure can be repeated exactly.
+;;;
+;;; When the people stop and every device can reach the others, two things must
+;;; hold. All devices show the same files. Anything a person wrote is still
+;;; there, unless a person who could see it replaced or deleted it.
+
+(defpackage #:samefold/simulator
+  (:use #:cl #:samefold)
+  (:import-from #:samefold #:entry-name #:entry-hash #:hash-content
+                #:visible-names #:visible-hash #:visible-content #:put-slot #:slots #:slot-hash
+                #:drop-slot #:keep-slot #:place #:swap #:take #:load-record #:save-record #:make-durable
+                #:plan-slot #:open-replica #:scan #:pull #:changes-since #:entries)
+  (:export #:simulate #:simulation-failed))
+(in-package #:samefold/simulator)
+
+(define-condition simulation-failed (error)
+  ((seed :initarg :seed) (problem :initarg :problem) (story :initarg :story))
+  (:report (lambda (condition stream)
+             (with-slots (seed problem story) condition
+               (format stream "Seed ~D: ~A~%~{  ~A~%~}" seed problem story)))))
+(define-condition stopped (error) ())
+(define-condition cut-off (error) ())
+
+(defvar *random*)
+(defvar *story*)
+(defvar *written* nil "Everything a person wrote.")
+(defvar *superseded* nil "Content a person replaced or deleted where they could see it.")
+(defvar *trouble* nil "True while people are active and things can go wrong.")
+(defvar *counter*)
+
+(defun chance (percent) (< (random 100 *random*) percent))
+(defun pick (sequence) (elt sequence (random (length sequence) *random*)))
+(defun story (control &rest arguments) (push (apply #'format nil control arguments) *story*))
+(defun bytes (text) (map 'octets #'char-code text))
+(defun text (content) (map 'string #'code-char content))
+
+(defclass machine ()
+  ((id :initarg :id :accessor id)
+   (clock :initarg :clock :accessor clock)
+   (files :initform (make-hash-table :test #'equal) :reader files :documentation "Name to (CONTENT . TIME).")
+   (slots :initform (make-hash-table :test #'equal) :reader slot-table)
+   (kept :initform '() :accessor kept)
+   (saved :initform (make-hash-table :test #'equal) :reader saved)
+   (plans :initform '() :accessor plans)
+   (saved-positions :initform '() :accessor saved-positions)
+   (unsaved :initform '() :accessor unsaved :documentation "Saves that a crash may lose, newest first.")
+   (replica :initform nil :accessor replica)))
+
+;;; People
+
+(defparameter *names* '("a.txt" "b.org" "photos/c.png"))
+
+(defun person-acts (machine)
+  (let* ((files (files machine))
+         (visible (loop for name being the hash-keys of files collect name))
+         (name (if (and visible (chance 60)) (pick (sort visible #'string<)) (pick *names*)))
+         (old (car (gethash name files))))
+    (incf (clock machine) (random 50 *random*))
+    (when old (setf (gethash (text old) *superseded*) t))
+    (cond ((and old (chance 30))
+           (remhash name files)
+           (story "~A: person deletes ~A" (id machine) name))
+          (t (let ((new (if (chance 12) "common" (format nil "text-~D" (incf *counter*)))))
+               (setf (gethash name files) (cons (bytes new) (clock machine))
+                     (gethash new *written*) t)
+               (story "~A: person writes ~S in ~A" (id machine) new name))))))
+
+(defun step-of (machine what)
+  (when *trouble*
+    (when (chance 4) (person-acts machine))
+    (when (chance 2)
+      (story "~A: stops before ~A" (id machine) what)
+      (error 'stopped))))
+
+;;; The store
+
+(defmacro define-step (name (machine &rest arguments) &body body)
+  `(defmethod ,name ((,machine machine) ,@arguments)
+     (step-of ,machine ',name)
+     ,@body))
+
+(define-step visible-names (m) (sort (loop for name being the hash-keys of (files m) collect name) #'string<))
+(define-step visible-hash (m name)
+  (let ((file (gethash name (files m)))) (and file (values (hash-content (car file)) (cdr file)))))
+(define-step visible-content (m name) (car (gethash name (files m))))
+(define-step put-slot (m slot content time) (setf (gethash slot (slot-table m)) (cons content time)))
+(define-step slots (m) (loop for slot being the hash-keys of (slot-table m) collect slot))
+(define-step slot-hash (m slot)
+  (let ((file (gethash slot (slot-table m)))) (and file (hash-content (car file)))))
+(define-step drop-slot (m slot) (remhash slot (slot-table m)))
+(define-step keep-slot (m slot name)
+  (push (cons name (text (car (gethash slot (slot-table m))))) (kept m))
+  (remhash slot (slot-table m)))
+(define-step place (m slot name)
+  (unless (gethash name (files m))
+    (setf (gethash name (files m)) (gethash slot (slot-table m)))
+    (remhash slot (slot-table m))
+    t))
+(define-step swap (m slot name)
+  (when (gethash name (files m))
+    (rotatef (gethash name (files m)) (gethash slot (slot-table m)))
+    t))
+(define-step take (m name slot)
+  (when (gethash name (files m))
+    (setf (gethash slot (slot-table m)) (gethash name (files m)))
+    (remhash name (files m))
+    t))
+(define-step load-record (m)
+  (values (id m) (loop for saved being the hash-values of (saved m) collect saved)
+          (plans m) (saved-positions m)))
+(defun commit (machine)
+  (mapc #'funcall (reverse (unsaved machine)))
+  (setf (unsaved machine) '()))
+(define-step make-durable (m) (commit m))
+(define-step save-record (m &key entry number plan done position)
+  (push (lambda ()
+          (when entry (setf (gethash (entry-name entry) (saved m)) (cons entry number)))
+          (when plan (push plan (plans m)))
+          (when done (setf (plans m) (remove done (plans m) :key #'plan-slot :test #'equal)))
+          (when position
+            (setf (saved-positions m)
+                  (acons (car position) (cdr position)
+                         (remove (car position) (saved-positions m) :key #'car :test #'equal)))))
+        (unsaved m))
+  (when (or plan done) (commit m)))
+
+(defun crash (machine)
+  "Stop the program. Of the saves that were not yet safe, only the older ones may survive."
+  (setf (replica machine) nil
+        (unsaved machine) (nthcdr (random (1+ (length (unsaved machine))) *random*) (unsaved machine)))
+  (commit machine))
+
+;;; A run
+
+(defun visible (machine)
+  (sort (loop for name being the hash-keys of (files machine) using (hash-value file)
+              collect (cons name (text (car file))))
+        #'string< :key #'car))
+
+(defun running (machine)
+  (or (replica machine)
+      (setf (replica machine)
+            (open-replica machine :report (lambda (what name) (story "~A: ~(~A~) ~A" (id machine) what name))))))
+
+(defun meet (here there)
+  "HERE brings in changes from THERE. Return true if everything was dealt with."
+  (let ((mine (running here)) (theirs (running there)))
+    (flet ((unreliable () (when (and *trouble* (chance 6)) (story "connection lost") (error 'cut-off))))
+      (pull mine (id there)
+            (lambda (position) (unreliable) (scan theirs) (changes-since theirs position))
+            (lambda (hash) (unreliable) (samefold::content-of theirs hash))
+            :allow-deletions t))))
+
+(defun lose-record (machine)
+  "The device forgets everything it recorded, but its files are still there."
+  (story "~A: loses its record" (id machine))
+  (clrhash (saved machine))
+  (setf (plans machine) '() (saved-positions machine) '() (unsaved machine) '() (replica machine) nil
+        (id machine) (format nil "~A'" (id machine)))
+  (clrhash (slot-table machine)))
+
+(defun simulate (seed &key (devices 3) (steps 40))
+  "Run one story. Return how many files, conflict copies and stops it had, or
+signal SIMULATION-FAILED."
+  (let* ((*random* (sb-ext:seed-random-state seed)) (samefold::*slot-names* (lambda () (format nil "~36R" (random (expt 36 20) *random*))))
+         (*story* '()) (*counter* 0) (*trouble* t) (stops 0)
+         (*written* (make-hash-table :test #'equal)) (*superseded* (make-hash-table :test #'equal))
+         (machines (loop for i below devices
+                         collect (make-instance 'machine :id (string (code-char (+ 65 i)))
+                                                         :clock (+ 1000 (random 400 *random*))))))
+    (flet ((fail (control &rest arguments)
+             (error 'simulation-failed :seed seed :problem (apply #'format nil control arguments)
+                                       :story (reverse *story*)))
+           (attempt (here there)
+             (handler-case (meet here there)
+               (cut-off () nil)
+               ;; Either program may have stopped. Restarting the other one too is harmless.
+               (stopped () (incf stops) (crash here) (crash there)))))
+      (loop repeat steps
+            for here = (pick machines) for there = (pick (remove here machines))
+            do (cond ((chance 45) (person-acts here))
+                     ((and (chance 3) (null (plans here))) (lose-record here))
+                     (t (when (chance 5) (setf (clock here) (random 3000 *random*)))
+                        (attempt here there))))
+      ;; Everyone goes home, and the devices can all reach each other.
+      (setf *trouble* nil)
+      (loop repeat (* 4 devices)
+            do (dolist (here machines)
+                 (dolist (there (remove here machines))
+                   (unless (meet here there) (fail "~A could not finish with ~A" (id here) (id there))))))
+      (let ((shown (visible (first machines))))
+        (dolist (machine (rest machines))
+          (unless (equal shown (visible machine))
+            (fail "devices differ:~%    ~A ~S~%    ~A ~S" (id (first machines)) shown (id machine) (visible machine))))
+        (dolist (machine machines)
+          (when (or (plans machine) (plusp (hash-table-count (slot-table machine))))
+            (fail "~A has unfinished work" (id machine))))
+        (loop for text being the hash-keys of *written*
+              unless (or (gethash text *superseded*) (find text shown :key #'cdr :test #'string=))
+                do (fail "~S was lost. Files: ~S" text shown))
+        (values (length shown) (count-if (lambda (file) (search "(conflict " (car file))) shown) stops)))))

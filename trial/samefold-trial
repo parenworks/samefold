@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Try Samefold with two folders on this computer. Nothing outside DIRECTORY is touched.
+#
+# Usage: trial/samefold-trial setup|sync|watch [DIRECTORY]
+#   setup   make DIRECTORY with a Desktop and a Laptop folder, and pair them
+#   sync    bring the two folders together once. Add --allow-deletions to confirm
+#           a sync that stopped because most of the files were deleted
+#   watch   do that every two seconds until you press Ctrl-C
+# DIRECTORY is ~/Samefold-test unless you name another.
+set -euo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+command=${1:-help}
+shift || true
+directory=$HOME/Samefold-test
+if [[ ${1:-} == [^-]* ]]; then directory=$(realpath -m "$1"); shift; fi
+case $command in
+  setup)
+    if [[ -e $directory ]]; then echo "$directory already exists. Move it away first." >&2; exit 1; fi
+    mkdir -p "$directory/Desktop" "$directory/Laptop" ;;
+  sync|watch) ;;
+  *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+exec sbcl --noinform --disable-ldb --lose-on-corruption --end-runtime-options --no-userinit --disable-debugger \
+  --eval '(require :asdf)' --eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
+  --eval "(push #p\"$here/\" asdf:*central-registry*)" --eval '(ql:quickload :samefold/trial :silent t)' \
+  --eval '(apply (function samefold/trial:main) (rest (member "--" sb-ext:*posix-argv* :test (function string=))))' \
+  --end-toplevel-options -- "$command" "$directory" "$@"

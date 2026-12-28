@@ -172,3 +172,197 @@
           (attack (lambda (from-a to-b) (pairing-code from-a) (pairing-code to-b)))
         (is (stringp a-code)) (is (stringp b-code))
         (is (not (equal a-code b-code)) "one in a million runs may match by chance")))))
+
+;;; ------------------------------------------------------------ rules
+
+(defun version (hash time &rest edits)
+  (samefold::make-entry :name "a.txt" :hash hash :time time
+                        :edits (loop for (device count) on edits by #'cddr collect (cons device count))))
+
+(test edits-show-which-version-came-later
+  (flet ((order (a b) (samefold::compare-edits a b)))
+    (is (eq :same (order '(("a" . 1)) '(("a" . 1)))))
+    (is (eq :after (order '(("a" . 2) ("b" . 1)) '(("a" . 1) ("b" . 1)))))
+    (is (eq :before (order '() '(("a" . 1)))))
+    (is (eq :apart (order '(("a" . 2)) '(("a" . 1) ("b" . 1)))))))
+
+(test every-device-picks-the-same-winner
+  (let ((versions (list (version "aa" 5 "a" 1) (version "bb" 5 "b" 1) (version "cc" 9 "c" 1) (version nil 99 "d" 1))))
+    (dolist (one versions)
+      (dolist (two (remove one versions))
+        (is (not (eq (samefold::wins-p one two) (samefold::wins-p two one))))))
+    (is (every (lambda (other) (samefold::wins-p other (fourth versions))) (subseq versions 0 3))
+        "a file beats a deletion, however late")))
+
+(test names-stay-inside-the-folder
+  (dolist (name '("a" "a/b.txt" "..a" ".hidden" "a b/c.d.e" "café"))
+    (is (samefold::safe-name-p name) "~S" name))
+  (dolist (name (list "" "/etc/passwd" "../a" "a/../b" "a//b" "a/" "." "a/." ".samefold" ".Samefold/record"
+                      "x/.samefold/y" (format nil "a~%b") (format nil "a~Cb" (code-char 0)) "a\\b"))
+    (is (not (samefold::safe-name-p name)) "~S" name))
+  (is (equal "x.d/a (conflict 12345678).txt" (samefold::conflict-name "x.d/a.txt" "123456789")))
+  (is (equal "x.d/.rc (conflict 12345678-2)" (samefold::conflict-name "x.d/.rc" "123456789" 2))))
+
+(test simulated-devices-agree-and-lose-nothing
+  (let ((stops 0) (copies 0))
+    (loop for seed from 1 to 4000
+          do (multiple-value-bind (files conflicts stopped)
+                 (samefold/simulator:simulate seed :devices (+ 2 (mod seed 3)) :steps (+ 6 (mod seed 60)))
+               (declare (ignore files))
+               (incf copies conflicts) (incf stops stopped)))
+    (is (< 1000 copies)) (is (< 1000 stops))))
+
+(defmacro with-broken ((name function) &body body)
+  `(let ((sound (fdefinition ',name)))
+     (unwind-protect (progn (handler-bind ((warning #'muffle-warning)) (setf (fdefinition ',name) ,function))
+                            ,@body)
+       (handler-bind ((warning #'muffle-warning)) (setf (fdefinition ',name) sound)))))
+
+(test the-simulator-notices-broken-rules
+  ;; A simulator that never fails proves nothing, so break a rule and look again.
+  (flet ((caught-p ()
+           (loop for seed from 1 to 4000
+                 thereis (typep (outcome (lambda () (samefold/simulator:simulate
+                                                     seed :devices (+ 2 (mod seed 3)) :steps (+ 6 (mod seed 60)))))
+                                'samefold/simulator:simulation-failed))))
+    (with-broken (samefold::wins-p (constantly t))
+      (is (caught-p) "each device prefers its own version"))
+    (with-broken (samefold::rescue (lambda (store slot name) (declare (ignore name)) (samefold::drop-slot store slot)))
+      (is (caught-p) "an edit made at the last moment is thrown away"))
+    (with-broken (samefold::conflict-copy
+                  (lambda (loser) (samefold::make-entry
+                                   :name (samefold::conflict-name (samefold::entry-name loser) (samefold::entry-hash loser))
+                                   :hash (samefold::entry-hash loser) :time (samefold::entry-time loser)
+                                   :edits (samefold::entry-edits loser))))
+      (is (caught-p) "a conflict copy claims the history of the original"))))
+
+;;; ------------------------------------------------------------ data from elsewhere
+
+(test values-survive-encoding
+  (dolist (value (list 0 127 128 (expt 2 60) "" (map 'string #'code-char '(233 26085 128512)) (text "bytes") '()
+                       '(1 ("a" 2) ())))
+    (is (equalp value (samefold::decode (samefold::encode value))))))
+
+(test damaged-data-is-refused
+  (let* ((entry (samefold::entry-list (version (make-string 64 :initial-element #\a) 5 "a" 1 "b" 2)))
+         (good (samefold::encode (list 1 "id" 9 (list entry)))) (*random-state* (sb-ext:seed-random-state 7)))
+    (is (samefold::list-entry entry))
+    (loop repeat 20000
+          do (let ((bad (copy-seq good)))
+               (loop repeat (1+ (random 4)) do (setf (aref bad (random (length bad))) (random 256)))
+               (let ((result (outcome (lambda ()
+                                        (let ((value (samefold::decode (subseq bad 0 (random (1+ (length bad)))))))
+                                          (when (and (listp value) (listp (fourth value)))
+                                            (mapcar #'samefold::list-entry (fourth value))))
+                                        :accepted))))
+                 (unless (or (eq result :accepted) (typep result 'bad-message))
+                   (fail "~A" result)))))
+    (dolist (bad (list (list "../x" "" 0 '(("a" 1))) (list "x" "zz" 0 '(("a" 1))) (list "x" "" 0 '())
+                       (list "x" "" 0 '(("b" 1) ("a" 1))) (list "x" "" 0 '(("a" 1) ("a" 2)))
+                       (list "x" "" 0 '(("a" 0))) (list "x" "" -1 '(("a" 1))) 5 '()))
+      (signals bad-message (samefold::list-entry bad)))))
+
+;;; ------------------------------------------------------------ real folders
+
+(defun file (folder name) (merge-pathnames (format nil "~A/~A" folder name) *directory*))
+
+(defun put (folder name text)
+  (let ((path (sb-ext:parse-native-namestring (namestring (file folder "")))))
+    (ensure-directories-exist path)
+    (let ((full (concatenate 'string (sb-ext:native-namestring path) name)))
+      (ensure-directories-exist (sb-ext:parse-native-namestring full))
+      (with-open-file (out (sb-ext:parse-native-namestring full) :direction :output :if-exists :supersede)
+        (write-string text out)))))
+
+(defun shown (folder)
+  (let ((disk (open-disk (file folder ""))))
+    (unwind-protect
+         (loop for name in (samefold::visible-names disk)
+               collect (cons name (map 'string #'code-char (samefold::visible-content disk name))))
+      (close-disk disk))))
+
+(defun together (a b &rest options)
+  "Bring folders one and two together over a real link."
+  (let ((disks (list (open-disk (file "one" "")) (open-disk (file "two" "")))))
+    (unwind-protect
+         (destructuring-bind (one two) (mapcar #'open-replica disks)
+           (multiple-value-list
+            (meet a b (only b) (only a)
+                  (lambda (link) (apply #'exchange link one options))
+                  (lambda (link) (apply #'exchange link two options)))))
+      (mapc #'close-disk disks))))
+
+(defmacro with-folders ((a b) &body body)
+  `(with-devices (,a ,b)
+     (put "one" "first.txt" "1") (put "two" "sub/second.org" "2")
+     (share-folder (file "one" "")) (share-folder (file "two" ""))
+     ,@body))
+
+(test two-folders-come-together
+  (with-folders (a b)
+    (is (equal '(t t) (together a b)))
+    (is (equal '(("first.txt" . "1") ("sub/second.org" . "2")) (shown "one")))
+    (is (equal (shown "one") (shown "two")))
+    (put "one" "first.txt" "one's") (put "two" "first.txt" "two's")
+    (delete-file (file "one" "sub/second.org"))
+    (is (equal '(t t) (together a b)))
+    (is (equal (shown "one") (shown "two")))
+    (is (= 2 (length (shown "one"))))
+    (is (null (set-exclusive-or '("one's" "two's") (mapcar #'cdr (shown "one")) :test #'equal)))
+    (is (not (probe-file (file "two" "sub/"))) "the empty folder goes too")
+    (is (= 1 (length (directory (file "two" ".samefold/kept/sub/*.*")))) "the deleted file is kept")))
+
+(test a-large-file-crosses-in-blocks
+  (with-folders (a b)
+    (let ((text (map-into (make-string 1300000) (let ((n 0)) (lambda () (code-char (+ 32 (mod (incf n 7) 90))))))))
+      (put "one" "large.txt" text)
+      (is (equal '(t t) (together a b)))
+      (is (equal text (cdr (assoc "large.txt" (shown "two") :test #'equal)))))))
+
+(test links-are-never-followed
+  (with-folders (a b)
+    (put "outside" "secret.txt" "secret")
+    (let ((outside (string-right-trim "/" (namestring (file "outside" ""))))
+          (link (namestring (file "two" "photos"))))
+      (sb-posix:symlink outside link)
+      (put "one" "photos/new.txt" "new")
+      (is (equal '(t nil) (together a b)) "the file cannot be placed, and says so")
+      (is (equal '("secret.txt") (mapcar #'file-namestring (directory (file "outside" "*.*")))))
+      (is (not (assoc "photos/secret.txt" (shown "one") :test #'equal))))))
+
+(test a-missing-folder-is-not-an-empty-one
+  (with-folders (a b)
+    (together a b)
+    (rename-file (file "two" "") (file "unplugged" ""))
+    (ensure-directories-exist (file "two" ""))
+    (signals folder-missing (open-disk (file "two" "")))
+    (is (= 2 (length (shown "one"))))))
+
+(test a-mass-deletion-stops-and-asks
+  (with-folders (a b)
+    (dotimes (i 20) (put "one" (format nil "~D.txt" i) (format nil "file ~D" i)))
+    (together a b)
+    (dotimes (i 20) (delete-file (file "one" (format nil "~D.txt" i))))
+    (is (typep (second (together a b)) 'many-deletions))
+    (is (= 22 (length (shown "two"))))
+    (is (equal '(t t) (together a b :allow-deletions t)))
+    (is (= 2 (length (shown "two"))))))
+
+(test only-one-program-uses-a-folder
+  (with-folders (a b)
+    (is (not (equalp (device-id a) (device-id b))))
+    (let ((disk (open-disk (file "one" ""))))
+      (signals samefold-error (open-disk (file "one" "")))
+      (close-disk disk)
+      (close-disk (open-disk (file "one" ""))))))
+
+(test a-record-cut-short-is-still-readable
+  (with-folders (a b)
+    (together a b)
+    (let* ((path (namestring (file "two" ".samefold/record"))) (bytes (samefold::read-file path)))
+      (loop for cut from (length bytes) downto 100 by 37
+            do (sb-posix:truncate path cut)
+               (let ((disk (open-disk (file "two" ""))))
+                 (unwind-protect (finishes (open-replica disk)) (close-disk disk))))
+      (is (equal '(t t) (together a b)))
+      (is (equal (shown "one") (shown "two"))))))

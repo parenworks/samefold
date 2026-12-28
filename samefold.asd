@@ -8,12 +8,20 @@
   :version "0.0.1"
   :depends-on ((:require "sb-posix") "cl+ssl" "usocket" "ironclad")
   :serial t
-  :components ((:file "device") (:file "link") (:file "pairing"))
+  :components ((:file "device") (:file "link") (:file "pairing")
+               (:file "rules") (:file "replica")
+               (:file "encoding") (:file "disk") (:file "exchange"))
   :in-order-to ((asdf:test-op (asdf:test-op "samefold/tests"))))
 
 (asdf:defsystem "samefold/tests"
   :depends-on ("samefold" "bordeaux-threads" "fiveam")
-  :components ((:file "tests"))
+  :serial t
+  :components ((:file "simulator") (:file "tests"))
   :perform (asdf:test-op (op system)
              (unless (uiop:symbol-call :fiveam :run! :samefold)
                (error "Samefold tests failed."))))
+
+(asdf:defsystem "samefold/trial"
+  :description "Two shared folders on one computer, to try by hand."
+  :depends-on ("samefold")
+  :components ((:file "trial/trial")))

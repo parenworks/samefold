@@ -6,9 +6,9 @@ Samefold will keep your folders the same on the computers and phones you choose.
 Files will go straight from one to another, with no account and no central server.
 It is part of [[https://paren.works/][Paren.Works]].
 
-*In development. It cannot share files yet.* So far two devices can make their own
-keys, connect with TLS 1.3, refuse a device that is not approved, and show the same
-six digits for two people to compare.
+*In development. Use it only with files you can afford to lose.* It keeps two folders
+on one Linux computer the same, over the encrypted connection it will use between
+computers. There is no program for everyday use yet.
 
 - [[file:PROTOCOL.org][Protocol draft]]
 - [[file:site/][Website source]] and [[file:brand/][brand assets]]
@@ -18,13 +18,24 @@ six digits for two people to compare.
 AGPL-3.0-or-later. See [[file:LICENSE][LICENSE]]. The Manrope font in =site/fonts/= is under the SIL Open
 Font License.
 
+* Try it
+
+#+begin_src sh
+trial/samefold-trial setup   # makes ~/Samefold-test with a Desktop and a Laptop folder
+trial/samefold-trial watch   # keeps them the same until you press Ctrl-C
+#+end_src
+
+Put files in either folder. =trial/samefold-trial sync= does it once. Replaced and
+deleted files are kept in =.samefold/kept= inside each folder.
+
 * Tests
 
 Needs SBCL, Quicklisp and OpenSSL 3 or later. Every test uses throwaway keys and
-connects only to this machine.
+folders, and connects only to this machine.
 
 #+begin_src sh
-./run-tests
+./run-tests            # includes 4,000 simulated runs
+trial/kill-test.py     # kills the real program while files are edited
 #+end_src
 
 * Website

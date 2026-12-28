@@ -7,7 +7,8 @@
   (:export #:octets #:make-device #:open-device #:device-id #:id-string #:parse-id
            #:link #:link-peer #:link-initiator-p #:connect #:accept #:close-link
            #:send-message #:receive-message #:pairing-code
-           #:samefold-error #:peer-refused #:bad-message #:pairing-failed))
+           #:share-folder #:open-disk #:close-disk #:open-replica #:exchange #:scan #:skipped
+           #:samefold-error #:folder-missing #:many-deletions #:peer-refused #:bad-message #:pairing-failed))
 (in-package #:samefold)
 
 (deftype octets () '(simple-array (unsigned-byte 8) (*)))
@@ -21,6 +22,16 @@
 
 (defun refuse (type control &rest arguments)
   (error type :reason (apply #'format nil control arguments)))
+
+(defun random-bytes (count)
+  "Fresh random bytes from the system. A generator kept in memory would be saved
+with a built program, and every start would then repeat the same numbers."
+  (with-open-file (in "/dev/urandom" :element-type '(unsigned-byte 8))
+    (let ((bytes (make-array count :element-type '(unsigned-byte 8))))
+      (unless (= count (read-sequence bytes in)) (refuse 'samefold-error "No random numbers available."))
+      bytes)))
+
+(defun random-name () (ironclad:byte-array-to-hex-string (random-bytes 12)))
 
 (defclass device ()
   ((certificate :initarg :certificate :reader certificate-file)
