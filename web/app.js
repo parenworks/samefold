@@ -324,7 +324,7 @@ const pages = {
             : conflicts.length ? "Everything is the same, except " + (conflicts.length === 1 ? "one file." : many(conflicts.length, "file.", "files.")) : "Everything is the same."
         const text = paused ? "Changes wait here until you resume." : !folders.length ? "Choose one to share, or take one that another device offers." : !devices.length ? "Your files stay on this device until you do."
             : !on ? "You can keep working. Changes will cross when a device comes back." : absent.length ? absent.map(d => d.name).join(" and ") + " will catch up when " + (absent.length > 1 ? "they come back." : "it comes back.") : "All your devices are connected."
-        return [kicker(paused ? "Paused" : "Your files", paused ? "gold" : ""), h("h1", {}, title), h("p", {class: "lead"}, text), h("div", {}, 
+        return [kicker(paused ? "Paused" : "Your files", paused ? "gold" : ""), h("h1", {}, title), h("p", {class: "lead"}, text), h("div", {},
             offers.map(o => attention("folder", capital(deviceName(o.device)) + " would like to share " + o.name, o.have ? "You already have this folder from another device." : "Choose where to keep it on " + thisOne() + ".",
                 button("No thanks", () => ask("decline", {folder: o.folder})), o.have ? button("Share it", () => ask("accept", {folder: o.folder, device: o.device, path: null}), "warn") : button("Choose a place", () => choosePlace(o), "warn"))),
             folders.map(folderAttention),
