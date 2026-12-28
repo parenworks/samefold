@@ -13,20 +13,21 @@
                (:file "encoding") (:file "disk") (:file "exchange"))
   :in-order-to ((asdf:test-op (asdf:test-op "samefold/tests"))))
 
-(asdf:defsystem "samefold/tests"
-  :depends-on ("samefold" "bordeaux-threads" "fiveam")
+(asdf:defsystem "samefold/program"
+  :description "The background program and the command line."
+  :depends-on ("samefold" "com.inuoe.jzon" (:require "sb-bsd-sockets"))
   :serial t
-  :components ((:file "simulator") (:file "tests"))
+  :components ((:file "service") (:file "control") (:file "cli")))
+
+(asdf:defsystem "samefold/tests"
+  :depends-on ("samefold/program" "bordeaux-threads" "fiveam")
+  :serial t
+  :components ((:file "simulator") (:file "tests") (:file "service-tests"))
   :perform (asdf:test-op (op system)
              (unless (uiop:symbol-call :fiveam :run! :samefold)
                (error "Samefold tests failed."))))
 
 (asdf:defsystem "samefold/trial"
   :description "Two shared folders on one computer, to try by hand."
-  :depends-on ("samefold/program")
-  :components ((:file "trial/trial")))
-
-(asdf:defsystem "samefold/program"
-  :description "One shared folder between two computers, from the command line."
   :depends-on ("samefold")
-  :components ((:file "program")))
+  :components ((:file "trial/trial")))

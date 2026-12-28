@@ -56,12 +56,24 @@ old counts are never mistaken for new ones.")
    (positions :initform (make-hash-table :test #'equal) :reader positions)
    (owner :initarg :owner :initform "" :reader replica-owner :documentation "This device, as BY names it.")
    (lock :initform (sb-thread:make-mutex :name "folder") :reader replica-lock)
+   (broken :initform nil :accessor replica-broken
+           :documentation "True after a change failed part way. Only opening the folder again can settle it.")
    (report :initarg :report :initform nil :reader replica-report)))
 
 (defmacro holding ((replica) &body body)
   "Run BODY while no other connection can use REPLICA. Never wait for another
 device inside this: two devices could then be waiting for each other."
-  `(sb-thread:with-recursive-lock ((replica-lock ,replica)) ,@body))
+  `(sb-thread:with-recursive-lock ((replica-lock ,replica))
+     (when (replica-broken ,replica) (refuse 'folder-broken "This folder has to be opened again."))
+     ,@body))
+
+(define-condition folder-broken (samefold-error) ())
+
+(defmacro all-or-broken ((replica) &body body)
+  (let ((whole (gensym)))
+    `(let ((,whole nil))
+       (unwind-protect (multiple-value-prog1 (progn ,@body) (setf ,whole t))
+         (unless ,whole (setf (replica-broken ,replica) t))))))
 
 (defun tell (replica what entry)
   (when (replica-report replica) (funcall (replica-report replica) what entry)))
@@ -102,7 +114,7 @@ device inside this: two devices could then be waiting for each other."
   (multiple-value-bind (hash time size) (visible-hash (replica-store replica) name)
     (let ((known (entry-for replica name)))
       (unless (equal hash (and known (entry-hash known)))
-        (setf known (make-entry :name name :hash hash :time (or time 0) :size (or size 0)
+        (setf known (make-entry :name name :hash hash :time (or time (unix-time)) :size (or size 0)
                                 :by (replica-owner replica)
                                 :edits (add-edit (replica-id replica)
                                                  (and known (entry-edits known)))))
@@ -163,12 +175,13 @@ it replaces. Return NIL, leaving everything as it was, if a person changed the
 file first."
   (let* ((store (replica-store replica)) (name (entry-name entry))
          (plan (make-plan :slot (new-slot) :entry entry :expected expected)))
-    (when (entry-hash entry) (put-slot store (plan-slot plan) content (entry-time entry)))
-    (save-record store :plan plan)
-    (cond ((null (entry-hash entry)) (take store name (plan-slot plan)))
-          (expected (swap store (plan-slot plan) name))
-          (t (place store (plan-slot plan) name)))
-    (settle replica plan)))
+    (all-or-broken (replica)
+      (when (entry-hash entry) (put-slot store (plan-slot plan) content (entry-time entry)))
+      (save-record store :plan plan)
+      (cond ((null (entry-hash entry)) (take store name (plan-slot plan)))
+            (expected (swap store (plan-slot plan) name))
+            (t (place store (plan-slot plan) name)))
+      (settle replica plan))))
 
 ;;; ------------------------------------------------------------ changes from others
 
@@ -230,6 +243,7 @@ the file kept changing."
   "Bring in ENTRIES that are all new here, waiting for the disk a few times in all
 and not a few times each. Return the ones that still need RECEIVE."
   (let ((store (replica-store replica)) (plans '()) (left '()) (*in-group* t))
+   (all-or-broken (replica)
     (loop while entries
           for some = (loop repeat *window* while entries collect (pop entries))
           do (let* ((new (remove-if (lambda (entry) (notice replica (entry-name entry))) some))
@@ -256,7 +270,7 @@ and not a few times each. Return the ones that still need RECEIVE."
       (dolist (plan plans)
         (cond ((settle replica plan) (tell replica :received (plan-entry plan)))
               (t (push (plan-entry plan) left))))
-      (make-durable store))
+      (make-durable store)))
     left))
 
 (defun receive-new (replica changes fetch)
@@ -288,7 +302,8 @@ time. A position is NIL or (ID . NUMBER), and means nothing to a different recor
                           #'< :key (lambda (name) (gethash name (numbers replica)))))
             (cons (replica-id replica) (last-number replica)))))
 
-(define-condition many-deletions (samefold-error) ((count :initarg :count :reader deletion-count)))
+(define-condition many-deletions (samefold-error)
+  ((deletions :initarg :deletions :reader deletions :documentation "Their entries.")))
 
 (defun check-deletions (replica changes)
   "Refuse CHANGES that would delete ten files or more and over half of the folder.
@@ -299,13 +314,14 @@ A file that has only moved is not counted: its content is in CHANGES under a new
         (live (loop for entry being the hash-values of (entries replica) count (entry-hash entry)))
         (gone (loop for theirs in changes
                     for mine = (entry-for replica (entry-name theirs))
-                    count (and mine (entry-hash mine) (null (entry-hash theirs))
+                    when (and mine (entry-hash mine) (null (entry-hash theirs))
                                (not (gethash (entry-hash mine) arriving))
-                               (eq :after (compare-edits (entry-edits theirs) (entry-edits mine)))))))
-    (when (and (>= gone 10) (> (* 2 gone) live))
-      (error 'many-deletions :count gone
+                               (eq :after (compare-edits (entry-edits theirs) (entry-edits mine))))
+                      collect theirs)))
+    (when (and (>= (length gone) 10) (> (* 2 (length gone)) live))
+      (error 'many-deletions :deletions gone
                              :reason (format nil "The other device deleted ~D of ~D files. Nothing was changed here."
-                                             gone live)))))
+                                             (length gone) live)))))
 
 (defparameter *fetch-bytes* (* 32 1024 1024) "Stop to use what has arrived after this much.")
 
@@ -313,7 +329,9 @@ A file that has only moved is not counted: its content is in CHANGES under a new
   "Deal with CHANGES, and return those that have to wait. The rules run with the
 folder held, using only contents that are already here, and note what they lack.
 Those are then fetched with the folder free, and the rules run again."
-  (let ((here (make-hash-table :test #'equal)) (asked (make-hash-table :test #'equal)) (wanted '()))
+  (let ((here (make-hash-table :test #'equal)) (asked (make-hash-table :test #'equal)) (wanted '())
+        (sizes (make-hash-table :test #'equal)))
+    (dolist (entry changes) (setf (gethash (entry-hash entry) sizes) (entry-size entry)))
     (flet ((find-here (hashes)
              (loop for hash in hashes for content = (gethash hash here)
                    unless (or content (gethash hash asked)) do (pushnew hash wanted :test #'string=)
@@ -330,16 +348,22 @@ Those are then fetched with the folder free, and the rules run again."
         (setf wanted (nreverse wanted))
         (loop with bytes = 0
               while (and wanted (< bytes *fetch-bytes*))
-              do (let ((some (loop repeat *window* while wanted collect (pop wanted))))
+              do (let ((some (loop repeat *window* while wanted
+                                      collect (first wanted)
+                                      sum (gethash (pop wanted) sizes 0) into expected
+                                      until (> expected *fetch-bytes*))))
                    (loop for hash in some for content in (funcall fetch some)
                          do (setf (gethash hash asked) t)
                             (when (and content (equal hash (hash-content content)))
                               (setf (gethash hash here) content)
                               (incf bytes (length content))))))))))
 
+(defvar *progress* nil "A function told how many changes are still to be dealt with.")
+
 (defun bring-in (replica changes fetch)
   "Deal with CHANGES a group at a time. Return those that have to wait."
   (let ((left (loop while changes
+                    do (when *progress* (funcall *progress* (length changes)))
                     append (bring-in-some replica (loop repeat *group-files* while changes collect (pop changes))
                                           fetch))))
     ;; A file cannot take the place of a folder, or a folder of a file, until the
@@ -365,3 +389,35 @@ position. The position moves on only when every change has been dealt with."
           (save-record (replica-store replica) :position (cons peer position))
           (setf (gethash peer (positions replica)) position)))
       complete)))
+
+;;; ------------------------------------------------------------ what a person asks for here
+
+(define-condition changed-since (samefold-error) ())
+
+(defun put-here (replica name content &key (expected nil expected-p))
+  "Make CONTENT the current version of NAME, or delete NAME if CONTENT is NIL. The
+version it replaces is kept. EXPECTED is the hash the person was looking at: if the
+file has changed since, refuse."
+  (holding (replica)
+    (let* ((mine (notice replica name)) (hash (and mine (entry-hash mine)))
+           (wanted (and content (hash-content content))))
+      (when (and expected-p (not (equal hash expected)))
+        (refuse 'changed-since "~A has changed since you looked. Nothing was done." name))
+      (unless (equal hash wanted)
+        (let ((entry (make-entry :name name :hash wanted :size (length content) :by (replica-owner replica)
+                                 :time (unix-time)
+                                 :edits (add-edit (replica-id replica) (and mine (entry-edits mine))))))
+          (unless (change-file replica entry hash content)
+            (refuse 'changed-since "~A could not be changed just now." name)))))))
+
+(defun keep-mine (replica deletions)
+  "Answer DELETIONS made elsewhere by insisting on the files that are still here."
+  (holding (replica)
+    (dolist (theirs deletions)
+      (let ((mine (notice replica (entry-name theirs))))
+        (when (and mine (entry-hash mine))
+          (save-entry replica
+                      (make-entry :name (entry-name mine) :hash (entry-hash mine) :size (entry-size mine)
+                                  :by (entry-by mine) :time (entry-time mine)
+                                  :edits (add-edit (replica-id replica)
+                                                   (join-edits (entry-edits mine) (entry-edits theirs))))))))))

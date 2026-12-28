@@ -31,6 +31,8 @@ with a built program, and every start would then repeat the same numbers."
       (unless (= count (read-sequence bytes in)) (refuse 'samefold-error "No random numbers available."))
       bytes)))
 
+(defun unix-time () (- (get-universal-time) 2208988800))
+
 (defun random-name () (ironclad:byte-array-to-hex-string (random-bytes 12)))
 
 (defclass device ()

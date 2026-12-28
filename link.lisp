@@ -8,6 +8,9 @@
   ((stream :initarg :stream :reader link-stream)
    (own :initarg :own :reader link-own)
    (peer :initarg :peer :reader link-peer :documentation "The other device's ID, proved by TLS.")
+   (socket :initarg :socket :reader link-socket)
+   (lock :initform (sb-thread:make-mutex :name "link") :reader link-lock)
+   (open-p :initform t :accessor link-open-p)
    (host :initarg :host :initform nil :reader link-host :documentation "The other end's address, as text.")
    (initiator-p :initarg :initiator-p :reader link-initiator-p)))
 
@@ -60,7 +63,7 @@
                (unless (funcall approved-p peer)
                  (refuse 'peer-refused "Device ~A is not approved." (id-string peer)))
                (setf ready t)
-               (make-instance 'link :stream stream :host (peer-host whole) :own (device-id device)
+               (make-instance 'link :stream stream :socket whole :host (peer-host whole) :own (device-id device)
                                     :peer peer :initiator-p initiator-p))))
       (unless ready
         (ignore-errors (close (or stream socket) :abort t))))))
@@ -82,7 +85,17 @@ sent, and the connection closes unless it returns true."
   "Turn SOCKET, a connection that has just come in, into a link."
   (secure socket device nil approved-p))
 
-(defun close-link (link) (ignore-errors (close (link-stream link))))
+(defun close-link (link)
+  "Only the thread that uses LINK may call this."
+  (sb-thread:with-mutex ((link-lock link)) (setf (link-open-p link) nil))
+  (ignore-errors (close (link-stream link))))
+
+(defun interrupt-link (link)
+  "End LINK from another thread. Whoever is using it finds the connection lost.
+Closing it here instead would free memory that OpenSSL is still reading."
+  (sb-thread:with-mutex ((link-lock link))
+    (when (link-open-p link)
+      (ignore-errors (sb-bsd-sockets:socket-shutdown (usocket:socket (link-socket link)) :direction :io)))))
 
 ;;; A message is a four-byte length, a one-byte type and its content.
 

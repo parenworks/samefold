@@ -65,6 +65,14 @@ that find the same conflict separately choose the same name."
     (format nil "~A (conflict ~A~@[-~D~])~A" (subseq name 0 end) (subseq hash 0 8) number
             (subseq name end))))
 
+(defun conflict-original (name)
+  "The name that NAME is a conflict copy of, or NIL."
+  (let* ((at (search " (conflict " name :from-end t))
+         (end (and at (position #\) name :start at))))
+    (when (and end (find (- end at 11) '(8 10 11))
+               (loop for i from (+ at 11) below (+ at 19) always (digit-char-p (char name i) 16)))
+      (concatenate 'string (subseq name 0 at) (subseq name (1+ end))))))
+
 (defun origin (entry)
   "A name for exactly this version, the same on every device."
   (format nil "=~A" (subseq (hash-content

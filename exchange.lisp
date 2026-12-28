@@ -22,6 +22,9 @@
 (defparameter *block-size* (* 512 1024))
 (defparameter *batch-size* 500 "Entries in one message.")
 
+(defvar *moved* nil "A function told how many bytes of files have just crossed.")
+(defun moved (part) (when *moved* (funcall *moved* (length part))))
+
 (defun send-value (link type value) (send-message link type (encode value)))
 
 (defun receive-value (link wanted)
@@ -65,6 +68,7 @@ for all of them. The other device answers in the order it was asked."
                            (and (<= (+ at (length part)) size)
                                 (= (length part) (min *block-size* (- size at)))))
                  (refuse 'bad-message "A block that does not fit its file, ~A." hash))
+               (moved part)
                (values (and (plusp found) part) size))))
       (dolist (hash hashes) (ask hash 0))
       (dolist (hash hashes)
@@ -109,7 +113,9 @@ with an error that only concerns this folder."
                      (setf held (holding (replica) (content-of replica hash)) held-hash (and held hash)))
                    (send-value link +block+
                                (if (and held (<= at (length held)))
-                                   (list 1 (length held) (subseq held at (min (length held) (+ at *block-size*))))
+                                   (let ((part (subseq held at (min (length held) (+ at *block-size*)))))
+                                     (moved part)
+                                     (list 1 (length held) part))
                                    (list 0 0 (make-array 0 :element-type '(unsigned-byte 8)))))))
                 (t (refuse 'bad-message "Message ~D is not known." type))))))))
 

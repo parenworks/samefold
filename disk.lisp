@@ -266,7 +266,7 @@ plugged in, an empty folder must not look like one where everything was deleted.
                              (if (file-status path) (error condition) (return-from visible-hash nil))))))
                ;; Times are in whole seconds, so a file changed just now could
                ;; change again without looking different.
-               (when (< (max (second stamp) (third stamp)) (- (- (get-universal-time) 2208988800) 2))
+               (when (< (max (second stamp) (third stamp)) (- (unix-time) 2))
                  (setf (gethash name (hashes disk)) (cons stamp hash)))
                hash))
          (max 0 (sb-posix:stat-mtime status))
@@ -305,10 +305,10 @@ way, such as a file or a link that could lead outside."
         finally (return t)))
 
 (defmethod keep-slot ((disk disk) slot name)
-  (let ((kept (format nil "~A.~D.~A" name (- (get-universal-time) 2208988800) slot))
+  (let ((kept (format nil "~A.~D.~A" name (unix-time) slot))
         (base (private disk "kept/")))
     (unless (make-parents disk kept base)
-      (setf kept (format nil "~A.~A" (substitute #\_ #\/ name) slot)))
+      (setf kept (format nil "~A.~D.~A" (substitute #\_ #\/ name) (unix-time) slot)))
     (let ((path (concatenate 'string base kept)))
       (loop until (move (slot-path disk slot) path +no-replace+ sb-posix:eexist)
             do (setf path (concatenate 'string path "x")))
@@ -346,3 +346,58 @@ way, such as a file or a link that could lead outside."
           do (handler-case (sb-posix:rmdir (path-of disk (subseq name 0 end)))
                (sb-posix:syscall-error () (return))))
     t))
+
+;;; ------------------------------------------------------------ versions that were kept
+
+(defparameter *keep-days* 30)
+
+(defun kept-parts (file)
+  "For NAME.TIME.SLOT, return NAME and TIME, or NIL if FILE is not named like that."
+  (let* ((slot (position #\. file :from-end t))
+         (time (and slot (position #\. file :from-end t :end slot))))
+    (when (and time (plusp time) (<= 25 (- (length file) slot))
+               (< (1+ time) slot) (every #'digit-char-p (subseq file (1+ time) slot)))
+      (values (subseq file 0 time) (parse-integer file :start (1+ time) :end slot)))))
+
+(defun kept-versions (disk name)
+  "The versions of NAME kept here, newest first, as (FILE TIME SIZE). They include
+conflict copies of it, so a version that was not chosen can be found again."
+  (let* ((slash (position #\/ name :from-end t)) (folder (if slash (subseq name 0 (1+ slash)) ""))
+         (base (private disk "kept/")) (versions '()))
+    (when (let ((status (file-status (concatenate 'string base folder)))) (and status (eq (kind status) :folder)))
+      (map-folder (lambda (file)
+                    (multiple-value-bind (of time) (kept-parts file)
+                      (let ((status (and of (member (subseq name (length folder)) (list of (conflict-original of)) :test #'equal)
+                                         (file-status (concatenate 'string base folder file)))))
+                        (when (and status (eq (kind status) :file))
+                          (push (list file time (sb-posix:stat-size status)) versions)))))
+                  (concatenate 'string base folder)))
+    (sort versions #'> :key #'second)))
+
+(defun kept-content (disk name file)
+  "The content of the kept version FILE of NAME."
+  (unless (find file (kept-versions disk name) :key #'first :test #'string=)
+    (refuse 'samefold-error "That version is no longer kept."))
+  (let ((slash (position #\/ name :from-end t)))
+    (read-file (concatenate 'string (private disk "kept/") (if slash (subseq name 0 (1+ slash)) "") file))))
+
+(defun clear-kept (disk)
+  "Delete kept versions that were set aside more than *KEEP-DAYS* ago. Both the time
+in the name and the time the file was moved there have to say so."
+  (let ((oldest (- (unix-time) (* *keep-days* 86400))) (count 0))
+    (labels ((look (path)
+               (map-folder
+                (lambda (file)
+                  (let* ((full (concatenate 'string path file)) (status (file-status full)))
+                    (cond ((null status))
+                          ((eq (kind status) :folder)
+                           (look (concatenate 'string full "/"))
+                           (handler-case (sb-posix:rmdir full) (sb-posix:syscall-error () nil)))
+                          ((and (eq (kind status) :file)
+                                (< (or (nth-value 1 (kept-parts file)) oldest) oldest)
+                                (< (sb-posix:stat-ctime status) oldest))
+                           (sb-posix:unlink full)
+                           (incf count)))))
+                path)))
+      (look (private disk "kept/")))
+    count))

@@ -3,7 +3,6 @@
 ;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 
 (defpackage #:samefold/trial (:use #:cl #:samefold)
-  (:import-from #:samefold/program #:say #:describe-change #:run-and-exit)
   (:export #:main))
 (in-package #:samefold/trial)
 
@@ -12,6 +11,22 @@
 
 (defun below (directory name)
   (concatenate 'string (sb-ext:native-namestring (uiop:ensure-directory-pathname directory)) name "/"))
+
+(defun say (control &rest arguments) (format t "~?~%" control arguments) (finish-output))
+
+(defun describe-change (&optional who)
+  (lambda (what entry &aux (name (samefold::entry-name entry)))
+    (say "  ~@[~7A ~]~A" who (ecase what
+                               (:changed-here (format nil "you changed ~A" name))
+                               (:deleted-here (format nil "you deleted ~A" name))
+                               (:received (format nil "received ~A" name))
+                               (:deleted (format nil "removed ~A, and kept a copy" name))
+                               (:conflict (format nil "found two versions of ~A, and kept both" name))))))
+
+(defun run-and-exit (function)
+  (handler-case (uiop:quit (if (funcall function) 0 1))
+    (sb-sys:interactive-interrupt () (say "Stopped.") (uiop:quit 0))
+    (error (condition) (say "~A" condition) (uiop:quit 1))))
 
 (defun both (devices function)
   "Connect the two devices over TLS on this computer and run FUNCTION on both ends."
