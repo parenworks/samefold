@@ -6,10 +6,8 @@ Samefold will keep your folders the same on the computers and phones you choose.
 Files will go straight from one to another, with no account and no central server.
 It is part of [[https://paren.works/][Paren.Works]].
 
-*In development. Use it only with files you can afford to lose.* It keeps two folders
-on one Linux computer the same, over the encrypted connection it will use between
-computers. The program for two
-computers is new and has only been tried on one.
+*In development. Use it only with files you can afford to lose.* It can keep one
+folder the same on two Linux computers. It has only been tried with test files.
 
 - [[file:PROTOCOL.org][Protocol draft]]
 - [[file:site/][Website source]] and [[file:brand/][brand assets]]

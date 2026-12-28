@@ -1,8 +1,8 @@
 #+title: Samefold protocol, draft 0
 
 28 December 2026. Identity, connection, pairing and the rules for files are built.
-They have been tested in a simulator and between two folders on one computer, but
-not yet between two computers. The format can still change without notice.
+They have been tested in a simulator, and between an Arch Linux laptop and Ubuntu on
+WSL with test files. The format can still change without notice.
 
 * Decisions so far
 
@@ -112,7 +112,8 @@ The simulator found the first three. Killing the real program found the last.
   person replaced or deleted it. A failure repeats exactly from its seed.
 - The tests break three rules on purpose and check that the simulator notices.
 - =trial/kill-test.py= kills the real program with SIGKILL while files are edited.
-- Throwaway folders only, until a trial between two computers passes.
+- Throwaway folders only. In the first trial between two computers, either side was
+  killed eight times during a 40 MB transfer, and the folders still ended up the same.
 - Later, a Kotlin version written from this document must pass the same examples.
 
 Sync is not a backup, so backups stay.
@@ -132,6 +133,7 @@ no sync logic, so all behave the same.
 
 * Gaps
 
+- Each block waits for the one before it, so large files use only part of a fast link.
 - Failed pairing attempts are not counted.
 - Each computer shares one folder. The two sides do not yet check that they mean the
   same one.
