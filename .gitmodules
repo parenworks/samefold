@@ -1,0 +1,3 @@
+[submodule "lib/fluxion"]
+	path = lib/fluxion
+	url = https://github.com/parenworks/Fluxion.git

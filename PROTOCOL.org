@@ -163,8 +163,7 @@ line, terminal, web and desktop programs only talk to that service. They hold
 no sync logic, so all behave the same.
 
 - Desktop app: Qt, as in Hypomnema. Built.
-- Web page: plain JavaScript, answered by Hunchentoot. Built. Fluxion was the first plan,
-  but it is not in Quicklisp, so every computer would have needed its own copy of it.
+- Web page: Fluxion. Built.
 - Terminal: Charmed. Not started.
 - Android: Kotlin. Android limits
   background work and folder access, so that needs a trial early.

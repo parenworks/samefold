@@ -18,7 +18,8 @@ tried with test files.
 AGPL-3.0-or-later. See [[file:LICENSE][LICENSE]]. The Manrope, Space Grotesk and IBM Plex Mono fonts are
 under the SIL Open Font License, with their licences beside them. The layout and
 buttons of the desktop app come from [[https://github.com/parenworks/hypomnema][Hypomnema]], and =theme.cpp= from the Omarchy app
-templates, under the MIT licence in =desktop/LICENSE.omarchy=.
+templates, under the MIT licence in =desktop/LICENSE.omarchy=. Fluxion is
+under the MIT licence, in =lib/fluxion=.
 
 * Try it
 
@@ -57,6 +58,11 @@ samefold web on          # asks for a password, then says where the page is
 samefold web tailscale   # also answers on this computer's Tailscale address
 samefold web off
 #+end_src
+
+It is a [[https://github.com/parenworks/Fluxion][Fluxion]] application, written in Common Lisp. =web.lisp= is the door in front of it,
+=web-pages.lisp= the pages, and =web-script.lisp= the little that has to run in the browser.
+=bin/build= fetches the version of Fluxion it is tested with into =lib/fluxion=. To use
+another copy, set =FLUXION_ROOT= to its directory.
 
 It has everything the desktop app has. Files are downloaded instead of opened. It is off
 until you set a password, and normally answers only this computer. Tailscale encrypts its
@@ -119,8 +125,7 @@ PORT=25318 sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --loa
 uv run --no-project --with playwright python check.py http://127.0.0.1:25318   # in another terminal
 #+end_src
 
-This is samefold.paren.works, not the page that Samefold itself serves. Only this public
-site uses Fluxion. It needs [[https://github.com/parenworks/Fluxion][Fluxion]] in a sibling directory, or set =FLUXION_ROOT=. The two-device
+This is samefold.paren.works, not the page that Samefold itself serves. It needs [[https://github.com/parenworks/Fluxion][Fluxion]] in a sibling directory, or set =FLUXION_ROOT=. The two-device
 example is a simulation in the browser. The page loads none of the Samefold program.
 
 To redraw the wordmarks, icon and preview card after changing =brand/mark.svg=:

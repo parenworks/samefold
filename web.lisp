@@ -2,22 +2,27 @@
 ;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 
+;;; A Fluxion application. This file is the door in front of it: the password, the
+;;; keys of browsers that are logged in, and what each request must look like before
+;;; Fluxion sees it. The pages themselves are in web-pages.lisp.
+;;;
 ;;; Off until a person sets a password. It then listens on this computer only, or on
 ;;; its Tailscale address as well. It is never offered on other networks, because the
 ;;; page itself is not encrypted there.
 ;;;
-;;; There are no cookies. A browser sends a cookie for "localhost" to every program on
-;;; that computer, whatever its port. The page keeps its key in storage that only this
-;;; address and port can read, and sends it in a header, so another site cannot use it.
+;;; A browser that is logged in has a key in a cookie that scripts cannot read and that
+;;; other sites cannot make it send. Browsers do send a cookie for "localhost" to every
+;;; program on that computer, whatever its port.
 
 (defpackage #:samefold/web
   (:use #:cl #:samefold)
-  (:local-nicknames (#:json #:com.inuoe.jzon) (#:http #:hunchentoot))
-  (:import-from #:samefold/service #:object #:items #:get-text #:locked #:web #:save-settings #:need-folder #:with-replica
-                #:running-p #:watchers #:latest #:note-change #:complain #:disk)
+  (:local-nicknames (#:json #:com.inuoe.jzon) (#:fx #:fluxion))
+  (:import-from #:samefold/service #:object #:items #:get-text #:get-items #:locked #:web #:save-settings #:need-folder #:with-replica
+                #:running-p #:watchers #:complain #:disk)
   (:import-from #:samefold #:refuse #:random-bytes #:unix-time #:holding #:visible-content #:safe-name-p)
   (:import-from #:samefold/control #:handle)
-  (:export #:open-web #:close-web #:set-web #:web-status #:*web-port*))
+  (:import-from #:samefold/web-script #:page-script)
+  (:export #:open-web #:close-web #:set-web #:web-status #:*web-port* #:publish))
 (in-package #:samefold/web)
 
 (defparameter *web-port* 21521)
@@ -40,17 +45,19 @@
    (reach :initarg :reach :initform "here" :accessor reach :documentation "\"here\", or \"tailscale\" for that network too.")
    (salt :initarg :salt :initform "" :accessor salt)
    (hash :initarg :hash :initform "" :accessor hash)
-   (keys :initarg :keys :initform '() :accessor keys :documentation "(HASH-OF-KEY . EXPIRES) for each browser that is logged in.")
+   (keys :initarg :keys :initform '() :accessor keys
+         :documentation "(HASH-OF-KEY EXPIRES LOOK) for each browser that is logged in. LOOK is light, dark or empty.")
    (failures :initform 0 :accessor failures)
    (next-try :initform 0 :accessor next-try)
    (gate :initform (sb-thread:make-mutex :name "login") :reader gate)
-   (acceptors :initform '() :accessor acceptors)))
+   (current :initform (fx:make-cell nil :name "state") :reader current :documentation "The state, for the pages that are open.")
+   (apps :initform '() :accessor apps :documentation "(ADDRESS . FLUXION-APP) for each address that answers.")))
 
 (defun web-settings (service) (or (web service) (setf (web service) (make-instance 'web-settings))))
 
 (defmethod samefold/service:web-to-save ((web web-settings))
   (object "on" (and (on web) t) "reach" (reach web) "salt" (salt web) "hash" (hash web)
-          "keys" (items (loop for (key . expires) in (keys web) collect (object "key" key "expires" expires)))))
+          "keys" (items (loop for (key expires look) in (keys web) collect (object "key" key "expires" expires "look" look)))))
 
 (defun load-web (service saved)
   (when (hash-table-p saved)
@@ -60,7 +67,7 @@
                          :reach (if (string= "tailscale" (get-text saved "reach")) "tailscale" "here")
                          :keys (loop for key across (let ((keys (gethash "keys" saved))) (if (simple-vector-p keys) keys #()))
                                      when (integerp (gethash "expires" key))
-                                       collect (cons (get-text key "key") (gethash "expires" key)))))))
+                                       collect (list (get-text key "key") (gethash "expires" key) (get-text key "look")))))))
 
 (defparameter *key-days* 30)
 
@@ -78,8 +85,8 @@ wrong ones each further try has to wait."
              (setf (failures web) 0)
              (let ((key (hex (random-bytes 32))))
                (locked (service)
-                 (setf (keys web) (cons (cons (key-hash key) (+ (unix-time) (* *key-days* 86400)))
-                                        (let ((live (remove-if (lambda (key) (< (cdr key) (unix-time))) (keys web))))
+                 (setf (keys web) (cons (list (key-hash key) (+ (unix-time) (* *key-days* 86400)) "")
+                                        (let ((live (remove-if (lambda (key) (< (second key) (unix-time))) (keys web))))
                                           (subseq live 0 (min 19 (length live)))))))
                (save-settings service)
                key))
@@ -87,41 +94,42 @@ wrong ones each further try has to wait."
                  (setf (next-try web) (+ (unix-time) (min 60 (expt 2 (- (failures web) 4))))))
                nil)))))
 
-(defun key-in-request ()
-  (let ((header (or (http:header-in* :authorization) "")))
-    (and (uiop:string-prefix-p "Bearer " header) (subseq header 7))))
+(defun find-key (service hash)
+  "The browser whose key has this HASH, if it is still logged in."
+  (and hash (find-if (lambda (known) (and (same-text-p hash (first known)) (> (second known) (unix-time))))
+                     (keys (web-settings service)))))
 
-(defun logged-in-p (service)
-  (let* ((key (key-in-request)) (hash (and key (<= (length key) 200) (key-hash key))))
-    (and hash (loop for (known . expires) in (keys (web-settings service))
-                    thereis (and (same-text-p hash known) (> expires (unix-time)))))))
-
-(defun log-out (service)
-  (let ((hash (key-hash (or (key-in-request) ""))) (web (web-settings service)))
-    (locked (service) (setf (keys web) (remove hash (keys web) :key #'car :test #'string=)))
+(defun log-out (service hash)
+  (let ((web (web-settings service)))
+    (locked (service) (setf (keys web) (remove hash (keys web) :key #'first :test #'string=)))
     (save-settings service)))
 
-;;; ------------------------------------------------------------ the page's own files
+(defun set-look (service hash look)
+  (let ((known (find-key service hash)))
+    (when (and known (member look '("light" "dark") :test #'string=))
+      (locked (service) (setf (third known) look))
+      (save-settings service))))
 
-(defparameter *files*
-  (loop for (path file type) in '(("/" "web/index.html" "text/html; charset=utf-8")
-                                  ("/app.js" "web/app.js" "text/javascript; charset=utf-8")
-                                  ("/app.css" "web/app.css" "text/css; charset=utf-8")
-                                  ("/logo.svg" "brand/samefold-dark.svg" "image/svg+xml")
-                                  ("/icon.svg" "brand/mark.svg" "image/svg+xml")
-                                  ("/manrope.woff2" "desktop/src/fonts/manrope.woff2" "font/woff2")
-                                  ("/space-grotesk.woff2" "desktop/src/fonts/space-grotesk.woff2" "font/woff2")
-                                  ("/ibm-plex-mono.woff2" "desktop/src/fonts/ibm-plex-mono.woff2" "font/woff2"))
-        collect (list path type (samefold::read-file (sb-ext:native-namestring (asdf:system-relative-pathname "samefold" file)))))
-  "Read when the program is built, and kept inside it.")
+;;; ------------------------------------------------------------ requests
 
-;;; ------------------------------------------------------------ answering
+(defun header (env name) (let ((headers (getf env :headers))) (and headers (gethash name headers))))
+(defun query (env)
+  (let ((text (getf env :query-string)))
+    (and text (string/= text "") (quri:url-decode-params text :lenient t))))
+(defun field (name fields) (let ((value (cdr (assoc name fields :test #'equal)))) (if (stringp value) value "")))
 
-(defclass page (http:acceptor)
-  ((service :initarg :service :reader page-service))
-  (:default-initargs :access-log-destination nil :message-log-destination nil :read-timeout 30 :write-timeout 30
-                     :taskmaster (make-instance 'http:one-thread-per-connection-taskmaster
-                                                :max-thread-count 40 :max-accept-count 60)))
+(defun cookie-name (service) (format nil "samefold-key-~D" (web-port service)))
+
+(defun cookie (env name)
+  (loop for pair in (uiop:split-string (or (header env "cookie") "") :separator ";")
+        for trimmed = (string-trim " " pair)
+        when (uiop:string-prefix-p (concatenate 'string name "=") trimmed)
+          return (subseq trimmed (1+ (length name)))))
+
+(defun login-in-request (service env)
+  "The hash of the key that ENV has, if that browser is logged in."
+  (let* ((key (cookie env (cookie-name service))) (hash (and key (<= 1 (length key) 200) (key-hash key))))
+    (and (find-key service hash) hash)))
 
 (defun known-host-p (host)
   "True if HOST, as a browser sent it, is a name for this computer. A web site can have
@@ -133,101 +141,120 @@ its own name lead here, but then the browser sends that name."
         ;; A name with no dot can only come from this network, not from the internet.
         (and (plusp (length name)) (not (find #\. name)) (every (lambda (char) (or (alphanumericp char) (char= char #\-))) name)))))
 
-(defun own-origin-p ()
-  (let ((origin (http:header-in* :origin)))
-    (or (null origin) (string= origin (format nil "http://~A" (http:host))))))
+(defun own-origin-p (env)
+  (let ((origin (header env "origin")))
+    (or (null origin) (string= origin (format nil "http://~A" (header env "host"))))))
 
-(defun reply (value &optional (status 200))
-  (setf (http:return-code*) status (http:content-type*) "application/json")
-  (utf-8 (json:stringify value)))
+(defun short-body-p (env)
+  (let ((length (getf env :content-length)))
+    (and (integerp length) (<= 0 length 65536))))
 
-(defun read-request ()
-  "The JSON object in the request, which must be a short one."
-  (let ((length (ignore-errors (parse-integer (or (http:header-in* :content-length) "")))))
-    (unless (and length (<= length 65536) (uiop:string-prefix-p "application/json" (or (http:header-in* :content-type) "")))
-      (refuse 'samefold-error "That is not a request."))
-    (let ((value (handler-case (json:parse (http:raw-post-data :force-text t :external-format :utf-8))
-                   (error () nil))))
-      (if (hash-table-p value) value (refuse 'samefold-error "That is not a request.")))))
+(defun plain (status text) (list status '(:content-type "text/plain; charset=utf-8") (list text)))
+(defun go-to (path &rest headers) (list 303 (list* :location path :content-type "text/plain" headers) '("")))
 
-(defparameter *not-from-a-browser* '("web" "follow") "Requests that only a program on this computer can make.")
+(defparameter *guards*
+  '(:content-security-policy "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    :x-content-type-options "nosniff" :referrer-policy "same-origin" :cache-control "no-store"
+    :cross-origin-resource-policy "same-origin" :cross-origin-opener-policy "same-origin"))
 
-(defun send-states (service)
-  "Send the state, and again each time it changes, one on each line. An empty line now
-and then shows that the connection still works."
-  (setf (http:content-type*) "application/x-ndjson" (http:header-out :x-accel-buffering) "no")
-  (locked (service)
-    (when (> (watchers service) 20) (refuse 'samefold-error "Too many pages are open."))
-    (incf (watchers service)))
-  (unwind-protect
-       (let ((stream (http:send-headers)) (sent nil) (quiet 0) (key (key-in-request)))
-         (declare (ignorable key))
-         (note-change service)
-         (loop while (and (running-p service) (on (web-settings service)) (logged-in-p service))
-               do (let ((text (latest service)))
-                    (cond ((and text (not (eq text sent)))
-                           (write-sequence (utf-8 text) stream) (write-byte 10 stream) (force-output stream)
-                           (setf sent text quiet 0))
-                          ((> (incf quiet) 60) (write-byte 10 stream) (force-output stream) (setf quiet 0))))
-                  (sleep .25)))
-    (locked (service) (decf (watchers service)))))
+(defun guarded (response)
+  "RESPONSE with the headers that every answer has."
+  (flet ((headers (given)
+           (append *guards* (loop for (name value) on given by #'cddr
+                                  unless (or (member name *guards*) (eq name :access-control-allow-origin))
+                                    append (list name value)))))
+    (if (functionp response)
+        (lambda (responder)
+          (funcall response (lambda (head) (funcall responder (list* (first head) (headers (second head)) (cddr head))))))
+        (list* (first response) (headers (second response)) (cddr response)))))
+
+;;; ------------------------------------------------------------ files
+
+(defparameter *files*
+  (append
+   (loop for (path file type) in '(("/app.css" "web/app.css" "text/css; charset=utf-8")
+                                   ("/logo.svg" "brand/samefold-dark.svg" "image/svg+xml")
+                                   ("/icon.svg" "brand/mark.svg" "image/svg+xml")
+                                   ("/manrope.woff2" "desktop/src/fonts/manrope.woff2" "font/woff2")
+                                   ("/space-grotesk.woff2" "desktop/src/fonts/space-grotesk.woff2" "font/woff2")
+                                   ("/ibm-plex-mono.woff2" "desktop/src/fonts/ibm-plex-mono.woff2" "font/woff2"))
+         collect (list path type (samefold::read-file (sb-ext:native-namestring (asdf:system-relative-pathname "samefold" file)))))
+   (list (list "/fluxion.js" "text/javascript; charset=utf-8" (utf-8 (fluxion.client:client-js-string)))
+         (list "/page.js" "text/javascript; charset=utf-8" (utf-8 (page-script)))))
+  "Read when the program is built, and kept inside it.")
 
 (defparameter *pictures* '(("jpg" . "image/jpeg") ("jpeg" . "image/jpeg") ("png" . "image/png") ("webp" . "image/webp") ("gif" . "image/gif")))
 
-(defun send-content (service)
+(defun picture-type (name)
+  (let ((dot (position #\. name :from-end t)))
+    (cdr (assoc (and dot (subseq name (1+ dot))) *pictures* :test #'equalp))))
+
+(defun send-content (service env)
   "A shared file, or one of its versions. Only pictures are given their own type, so
 nothing in a shared folder can act as part of this page."
-  (let* ((name (or (http:get-parameter "name") "")) (folder (need-folder service (or (http:get-parameter "folder") "")))
-         (dot (position #\. name :from-end t))
-         (type (cdr (assoc (and dot (subseq name (1+ dot))) *pictures* :test #'equalp))))
+  (let* ((fields (query env)) (name (field "name" fields)) (folder (need-folder service (field "folder" fields))))
     (unless (safe-name-p name) (refuse 'samefold-error "That is not a file in the folder."))
     (let ((content (with-replica (replica service folder)
                      (holding (replica)
                        (samefold/control::need-shared-file replica name)
                        (visible-content (disk folder) name)))))
       (unless content (refuse 'samefold-error "That file is not there."))
-      (setf (http:content-type*) (or type "application/octet-stream")
-            (http:header-out :content-disposition) "attachment")
-      content)))
+      (list 200 (list :content-type (or (picture-type name) "application/octet-stream")
+                      :content-disposition (format nil "attachment; filename*=UTF-8''~A"
+                                                   (quri:url-encode (subseq name (1+ (or (position #\/ name :from-end t) -1))))))
+            content))))
 
-(defun answer (service)
-  (let ((path (http:script-name*)) (method (http:request-method*)))
-    (flet ((is (wanted-method wanted) (and (eq method wanted-method) (string= path wanted))))
-      (cond ((not (known-host-p (or (http:host) ""))) (reply (object "error" "This page is not served under that name.") 421))
-            ((not (own-origin-p)) (reply (object "error" "Another site may not use this page.") 403))
-            ((and (eq method :get) (assoc path *files* :test #'string=))
-             (destructuring-bind (type content) (rest (assoc path *files* :test #'string=))
-               (setf (http:content-type*) type)
-               content))
-            ((is :post "/log-in")
-             (let ((key (log-in service (get-text (read-request) "password"))))
-               (if key (reply (object "key" key)) (reply (object "error" "That is not the password.") 401))))
-            ((not (member path '("/ask" "/states" "/content" "/log-out") :test #'string=)) (reply (object "error" "There is nothing here.") 404))
-            ((not (logged-in-p service)) (reply (object "error" "Log in first.") 401))
-            ((is :post "/ask")
-             (let ((request (read-request)))
-               (if (member (gethash "do" request) *not-from-a-browser* :test #'equal)
-                   (reply (object "error" "That can only be done on the computer itself.") 403)
-                   (reply (handle service request)))))
-            ((is :get "/states") (send-states service))
-            ((is :get "/content") (send-content service))
-            ((is :post "/log-out") (log-out service) (reply (object)))
-            (t (reply (object "error" "That is not how to ask.") 405))))))
+;;; ------------------------------------------------------------ the door
 
-(defmethod http:acceptor-dispatch-request ((page page) request)
-  (loop for (name value)
-          on '(:content-security-policy "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-               :x-content-type-options "nosniff" :referrer-policy "no-referrer" :cache-control "no-store"
-               :cross-origin-resource-policy "same-origin" :cross-origin-opener-policy "same-origin")
-            by #'cddr
-        do (setf (http:header-out name) value))
-  (handler-case (answer (page-service page))
-    (samefold-error (condition) (reply (object "error" (princ-to-string condition)) 400))))
+(defvar *login* nil "The hash of the key of the browser that is asking.")
+(defvar *stream-page* nil "While a page opens its stream: a function to call with its desk. It returns a function to call at the end.")
 
-(defmethod http:acceptor-status-message ((page page) code &key &allow-other-keys)
-  "Say nothing about the program when something goes wrong."
-  (declare (ignore code))
-  nil)
+(defun enter-stream (handler env)
+  "Open the stream of updates for one page, and know when it closes."
+  (let* ((left nil)
+         (address (header env "referer"))
+         (path (and address (ignore-errors (let ((uri (quri:uri address))) (page-path (quri:uri-path uri) (quri:uri-query uri))))))
+         (response (let ((*stream-page* (lambda (desk) (setf left (enter-page desk path))))) (funcall handler env))))
+    (if (functionp response)
+        (lambda (responder) (unwind-protect (funcall response responder) (when left (funcall left))))
+        response)))
+
+(defun answer (service handler env)
+  (let* ((method (getf env :request-method)) (path (getf env :path-info)) (file (assoc path *files* :test #'string=))
+         (*login* (login-in-request service env)))
+    (cond ((not (known-host-p (or (header env "host") ""))) (plain 421 "This page is not served under that name."))
+          ((not (own-origin-p env)) (plain 403 "Another site may not use this page."))
+          ((not (member method '(:get :post))) (plain 405 "That is not how to ask."))
+          ((and (eq method :post) (not (short-body-p env))) (plain 413 "That is too long."))
+          ((and file (eq method :get)) (list 200 (list :content-type (second file)) (third file)))
+          ((string= path "/log-in")
+           (if (eq method :get)
+               (if *login* (go-to "/") (login-page))
+               (handler-case
+                   (let ((key (log-in service (field "password" (fluxion.server:parse-form-body env)))))
+                     (if key
+                         (go-to "/" :set-cookie (format nil "~A=~A; Path=/; HttpOnly; SameSite=Strict; Max-Age=~D"
+                                                        (cookie-name service) key (* *key-days* 86400)))
+                         (login-page "That is not the password." 401)))
+                 (samefold-error (condition) (login-page (princ-to-string condition) 429)))))
+          ((not *login*)
+           (cond ((string= path "/sse") ; Fluxion's own way to say that a page has to be loaded again.
+                  (list 200 '(:content-type "text/event-stream")
+                        (list (format nil "event: fluxion-expired~%data: {\"reason\":\"expired\"}~2%"))))
+                 ((eq method :get) (go-to "/log-in"))
+                 (t (plain 401 "Log in first."))))
+          ((string= path "/content") (if (eq method :get) (send-content service env) (plain 405 "That is not how to ask.")))
+          ((and (string= path "/sse") (eq method :get)) (enter-stream handler env))
+          (t (funcall handler env)))))
+
+(defun door (service)
+  "What stands in front of the Fluxion application, as Fluxion middleware."
+  (lambda (handler)
+    (lambda (env)
+      (let ((*print-pretty* nil))
+        (guarded (handler-case (answer service handler env)
+                   (samefold-error (condition) (plain 400 (princ-to-string condition)))
+                   (error (condition) (complain "Web page: ~A" condition) (plain 500 "Something went wrong."))))))))
 
 ;;; ------------------------------------------------------------ on and off
 
@@ -235,28 +262,41 @@ nothing in a shared folder can act as part of this page."
   (let ((text (ignore-errors (uiop:run-program '("timeout" "3" "tailscale" "ip" "-4") :output '(:string :stripped t)))))
     (and text (string= "Tailscale" (samefold/service::way text)) text)))
 
+(defun web-port (service) (+ (samefold/service::port service) (- *web-port* samefold/service:*port*)))
+
+(defun make-app (service)
+  (let ((app (fx:make-fluxion-app :port (web-port service) :server :hunchentoot :listen-backlog 32
+                                  :max-streams 20 :max-thread-count 40 :max-accept-count 60
+                                  :session-cookie-name (format nil "samefold-view-~D" (web-port service))
+                                  :parameter-keys :string :reactive-scope :session :request-log nil)))
+    (fx:add-middleware app (door service) :name :door)
+    (fx:register-component-factory app "desk" (lambda () (make-instance 'desk :id "desk" :service service)))
+    app))
+
 (defun open-web (service)
   "Start to answer browsers, if a person has turned that on."
   (let ((web (web-settings service)))
     (when (and (on web) (string/= "" (hash web)))
       (dolist (address (list* "127.0.0.1" (when (string= "tailscale" (reach web)) (remove nil (list (tailscale-address))))))
-        (let ((page (make-instance 'page :service service :address address
-                                         :port (+ (samefold/service::port service) (- *web-port* samefold/service:*port*)))))
-          (setf (http:acceptor-name page) address)
-          (handler-case (progn (http:start page) (push page (acceptors web)))
+        (let ((app (make-app service)))
+          (handler-case (let ((*standard-output* (make-broadcast-stream)))
+                          (fx:start app #'show-page :address address :debug nil)
+                          (push (cons address app) (apps web)))
             (error (condition) (complain "The web page could not start on ~A: ~A" address condition))))))))
 
 (defun close-web (service)
   (let ((web (web service)))
     (when web
-      (dolist (page (shiftf (acceptors web) '())) (ignore-errors (http:stop page))))))
+      (loop for (nil . app) in (shiftf (apps web) '())
+            do (handler-case (fx:stop app)
+                 (error (condition) (complain "The web page did not stop as it should: ~A" condition)))))))
 
 (defun web-status (service)
   (let ((web (web-settings service)))
-    (object "on" (and (acceptors web) t) "wanted" (and (on web) t) "password" (string/= "" (hash web)) "reach" (reach web)
-            "addresses" (items (loop for page in (reverse (acceptors web))
-                                     collect (format nil "http://~A:~D/" (if (string= "127.0.0.1" (http:acceptor-address page)) "localhost" (http:acceptor-address page))
-                                                     (http:acceptor-port page)))))))
+    (object "on" (and (apps web) t) "wanted" (and (on web) t) "password" (string/= "" (hash web)) "reach" (reach web)
+            "addresses" (items (loop for (address) in (reverse (apps web))
+                                     collect (format nil "http://~A:~D/" (if (string= "127.0.0.1" address) "localhost" address)
+                                                     (web-port service)))))))
 
 (defun set-web (service &key (on nil on-p) password reach)
   "Change the settings. A new password logs every browser out."
@@ -272,5 +312,5 @@ nothing in a shared folder can act as part of this page."
     (save-settings service)
     (close-web service)
     (open-web service)
-    (when (and (on web) (null (acceptors web))) (refuse 'samefold-error "The web page could not start. Is its port in use?"))
+    (when (and (on web) (null (apps web))) (refuse 'samefold-error "The web page could not start. Is its port in use?"))
     (web-status service)))

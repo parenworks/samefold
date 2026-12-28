@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Get the version of Fluxion that this version of Samefold is tested with.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+[[ -n ${FLUXION_ROOT:-} ]] || git submodule --quiet update --init lib/fluxion

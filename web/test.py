@@ -7,12 +7,14 @@ import http.client
 import json
 import os
 import random
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -56,12 +58,13 @@ class Service:
             s.sendall(json.dumps({"do": what, **fields}).encode() + b"\n")
             return json.loads(s.makefile().readline())
 
-    def http(self, method, path, body=None, key=None, host=None, **headers):
+    def http(self, method, path, form=None, key=None, host=None, **headers):
+        """KEY is the browser's cookies, as one text."""
         connection = http.client.HTTPConnection("127.0.0.1", self.port + 1, timeout=10)
         connection.putrequest(method, path, skip_host=True)
-        data = json.dumps(body).encode() if body is not None else None
-        for name, value in {"Host": host or f"localhost:{self.port + 1}", **({"Authorization": "Bearer " + key} if key else {}),
-                            **({"Content-Type": "application/json", "Content-Length": str(len(data))} if data else {}),
+        data = urllib.parse.urlencode(form).encode() if form is not None else None
+        for name, value in {"Host": host or f"localhost:{self.port + 1}", **({"Cookie": key} if key else {}),
+                            **({"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(data))} if data is not None else {}),
                             **{k.replace("_", "-"): v for k, v in headers.items()}}.items():
             connection.putheader(name, value)
         connection.endheaders(data)
@@ -69,6 +72,18 @@ class Service:
         content = reply.read()
         connection.close()
         return reply.status, content, reply.headers
+
+    def log_in(self, password=None, **more):
+        code, content, headers = self.http("POST", "/log-in", {"password": password or PASSWORD}, **more)
+        return code, content, (headers["Set-Cookie"] or "").split(";")[0], headers
+
+    def act(self, key, name, token=None, **fields):
+        """Do what a click on the home page does. KEY has to be logged in."""
+        code, page, headers = self.http("GET", "/needs", key=key)
+        view = (headers["Set-Cookie"] or "").split(";")[0]
+        found = re.search(rb'name="?fluxion-csrf"? content="?([0-9a-f]+)', page)
+        return self.http("POST", "/action/desk/" + name, {"page": re.search(rb"page-[0-9]+", page)[0].decode(), **fields}, key=f"{key}; {view}",
+                         X_CSRF_Token=token if token is not None else found[1].decode())
 
 
 def until(what, true, seconds=25):
@@ -92,45 +107,58 @@ def security(a):
     listening = subprocess.run(["ss", "-Hlnt", f"sport = :{a.port + 1}"], capture_output=True, text=True).stdout.split("\n")[:-1]
     check(len(listening) == 1 and "127.0.0.1" in listening[0], listening)
     check(PASSWORD not in (a.home / "settings.json").read_text(), "the password is not stored")
-    code, page, headers = a.http("GET", "/")
-    check(code == 200 and b"<title>Samefold" in page, "the page")
-    check("default-src 'none'" in headers["Content-Security-Policy"] and headers["X-Content-Type-Options"] == "nosniff", headers)
-    check(headers["Set-Cookie"] is None, "no cookies")
-    for method, path in (("POST", "/ask"), ("GET", "/states"), ("GET", "/content?folder=x&name=y"), ("POST", "/log-out")):
-        for key in (None, "0" * 64, "x"):
-            check(a.http(method, path, {"do": "state"} if method == "POST" else None, key=key)[0] == 401, path)
-    for bad in ("evil.example", "evil.example:80", "localhost.evil.example", "127.0.0.1.evil.example", "", "8.8.8.8", "a.b"):
-        check(a.http("GET", "/", host=bad or " ")[0] in (400, 421), bad)
-        check(a.http("POST", "/log-in", {"password": PASSWORD}, host=bad or " ")[0] in (400, 421), bad)
-    check(a.http("POST", "/log-in", {"password": PASSWORD}, Origin="http://evil.example")[0] == 403, "another origin")
-    check(a.http("POST", "/log-in", {"password": PASSWORD}, Origin="http://localhost:9999")[0] == 403, "another port")
-    code, reply, _ = a.http("POST", "/log-in", {"password": PASSWORD}, Origin=f"http://localhost:{a.port + 1}")
-    key = json.loads(reply)["key"]
-    check(code == 200 and len(key) == 64 and key not in (a.home / "settings.json").read_text(), "a key, which is not stored")
-    check(json.loads(a.http("POST", "/ask", {"do": "state"}, key=key)[1])["device"]["name"] == a.name, "logged in")
-    for what in ("web", "follow"):
-        check(a.http("POST", "/ask", {"do": what, "on": False}, key=key)[0] == 403, what)
-    for body in ([1], "x", 5):
-        check(a.http("POST", "/ask", body, key=key)[0] == 400, body)
-    check(a.http("POST", "/ask", {"do": "state", "x": "y" * 70000}, key=key)[0] == 400, "a long request")
-    check(a.http("GET", "/ask", key=key)[0] == 405, "the wrong method")
-    for path in ("/../settings.json", "/%2e%2e/settings.json", "/settings.json", "/device.key", "//etc/passwd", "/app.js/x"):
+    code, page, headers = a.http("GET", "/log-in")
+    check(code == 200 and b"Log in to Samefold" in page, "the page")
+    check("default-src 'none'" in headers["Content-Security-Policy"] and "unsafe" not in headers["Content-Security-Policy"], headers)
+    check(headers["X-Content-Type-Options"] == "nosniff" and headers["Set-Cookie"] is None, headers)
+    # Without a key there is nothing to see, and no session is made.
+    for key in (None, f"samefold-key-{a.port + 1}={'0' * 64}", f"samefold-key-{a.port + 1}=", f"samefold-view-{a.port + 1}=x"):
+        for path in ("/", "/needs", "/folder/x", "/content?folder=x&name=y", "/health", "/static/fluxion.js", "/nothing"):
+            code, page, headers = a.http("GET", path, key=key)
+            check(code == 303 and headers["Location"] == "/log-in" and not page and headers["Set-Cookie"] is None, path)
+        code, page, _ = a.http("GET", "/sse?sync=1&since=", key=key)
+        check(b"fluxion-expired" in page and len(page) < 80, page)
+        check(a.http("POST", "/action/desk/pause", {"on": "true"}, key=key)[0] == 401, "an action")
+    for bad in ("evil.example", "evil.example:80", "localhost.evil.example", "127.0.0.1.evil.example", "8.8.8.8", "a.b", " "):
+        check(a.http("GET", "/", host=bad)[0] in (400, 421), bad)
+        check(a.log_in(host=bad)[0] in (400, 421), bad)
+    for origin in ("http://evil.example", "http://localhost:9999", "null"):
+        check(a.log_in(Origin=origin)[0] == 403, origin)
+    code, _, key, headers = a.log_in(Origin=f"http://localhost:{a.port + 1}")
+    secret = key.split("=")[1]
+    check(code == 303 and len(secret) == 64 and secret not in (a.home / "settings.json").read_text(), "a key, which is not stored")
+    check("HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"], headers["Set-Cookie"])
+    check(b"Welcome to Samefold" in a.http("GET", "/welcome", key=key)[1], "logged in")
+    check(a.act(key, "pause", on="true")[0] == 200 and a.ask("state")["paused"], "an action")
+    for token in ("", "0" * 32):
+        check(a.act(key, "pause", token=token, on="false")[0] == 403 and a.ask("state")["paused"], "a wrong token")
+    check(a.act(key, "pause", on="false")[0] == 200 and not a.ask("state")["paused"], "an action")
+    for name in ("web", "follow", "state", "nothing"):
+        a.act(key, name, on="false")
+        check(a.ask("web")["on"], name)
+    code, _, headers = a.http("GET", "/needs", key=key)
+    check("*" not in str(headers.get("Access-Control-Allow-Origin")), "no other site may read it")
+    check(a.http("POST", "/action/desk/pause", {"x": "y" * 70000}, key=key)[0] == 413, "a long request")
+    check(a.http("PUT", "/", {"x": "y"}, key=key)[0] == 405, "the wrong method")
+    for path in ("/../settings.json", "/%2e%2e/settings.json", "/settings.json", "/device.key", "//etc/passwd", "/app.css/x", "/static/../fluxion.asd", "/folder/a/b/c"):
         check(a.http("GET", path, key=key)[0] in (400, 404), path)
     for _ in range(4):
-        check(a.http("POST", "/log-in", {"password": "wrong password"})[0] == 401, "a wrong password")
-    a.http("POST", "/log-in", {"password": "wrong password"})
-    code, reply, _ = a.http("POST", "/log-in", {"password": PASSWORD})
-    check(code == 400 and b"Too many" in reply, "even the right one has to wait")
+        check(a.log_in("wrong password")[0] == 401, "a wrong password")
+    a.log_in("wrong password")
+    code, reply, _, _ = a.log_in()
+    check(code == 429 and b"Too many" in reply, "even the right one has to wait")
     time.sleep(3)
-    check(a.http("POST", "/log-in", {"password": PASSWORD})[0] == 200, "after the wait")
+    check(a.log_in()[0] == 303, "after the wait")
+    inside = lambda: a.http("GET", "/needs", key=key)[0] == 200
     a.stop()
     a.start()
-    check(a.http("POST", "/ask", {"do": "state"}, key=key)[0] == 200, "still logged in after a restart")
-    a.http("POST", "/log-out", {}, key=key)
-    check(a.http("POST", "/ask", {"do": "state"}, key=key)[0] == 401, "logged out")
-    key = json.loads(a.http("POST", "/log-in", {"password": PASSWORD})[1])["key"]
+    check(inside(), "still logged in after a restart")
+    a.act(key, "log-out")
+    check(not inside(), "logged out")
+    key = a.log_in()[2]
+    check(inside(), "logged in again")
     a.ask("web", password=PASSWORD + "!")
-    check(a.http("POST", "/ask", {"do": "state"}, key=key)[0] == 401, "a new password logs everyone out")
+    check(not inside(), "a new password logs everyone out")
     a.ask("web", password=PASSWORD)
 
 
@@ -139,12 +167,12 @@ def content(a, folder):
     (files / "page.html").write_text("<script>alert(1)</script>")
     (files / "drawing.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
     os.symlink("/etc/passwd", files / "link.txt")
-    key = json.loads(a.http("POST", "/log-in", {"password": PASSWORD})[1])["key"]
+    key = a.log_in()[2]
     number = a.ask("state")["folders"][0]["id"]
     get = lambda name: a.http("GET", f"/content?folder={number}&name={name}", key=key)
     for name in ("page.html", "drawing.svg"):
         code, _, headers = get(name)
-        check(code == 200 and headers["Content-Type"] == "application/octet-stream" and headers["Content-Disposition"] == "attachment", headers)
+        check(code == 200 and headers["Content-Type"] == "application/octet-stream" and headers["Content-Disposition"].startswith("attachment;"), headers)
     check(get("harbour.png")[2]["Content-Type"] == "image/png", "a picture")
     for name in ("link.txt", "../a/device.key", ".samefold/record", "%2Fetc%2Fpasswd", "nothing.txt", "left%7E"):
         check(get(name)[0] == 400, name)
@@ -163,6 +191,7 @@ def browse(a, b, files, copy):
         faults = []
         page.on("pageerror", lambda error: faults.append(str(error)))
         page.on("console", lambda message: faults.append(message.text) if message.type == "error" and "401" not in message.text else None)
+        address = lambda path: f"http://localhost:{a.port + 1}{path}"
 
         def picture(name):
             if PICTURES:
@@ -170,7 +199,7 @@ def browse(a, b, files, copy):
                 page.screenshot(path=PICTURES / f"web-{name}.png")
 
         def click(name, **more):
-            page.get_by_role("button", name=name, exact=True, **more).last.click()
+            page.get_by_role("button", name=name, exact=True, **more).or_(page.get_by_role("link", name=name, exact=True)).last.click()
 
         def see(text):
             expect(page.get_by_text(text).filter(visible=True).first).to_be_visible(timeout=25000)
@@ -199,21 +228,21 @@ def browse(a, b, files, copy):
         click("Done")
         see("Connected now")
 
-        page.locator(".rail").get_by_role("button", name="Add a folder").first.click()
+        page.locator(".rail").get_by_role("link", name="Add a folder").first.click()
         see("Pick a folder on")
         # Walk there through the folders, as a person would.
-        page.locator("#place").wait_for()
+        page.locator("#path").wait_for()
         for part in ["Up one folder"] * len(Path.home().relative_to("/").parts):
-            page.locator("dialog .pick", has_text=part).first.click()
+            page.locator(".sheet .pick", has_text=part).first.click()
             page.wait_for_timeout(200)
         for part in files.relative_to("/").parts:
-            page.locator("dialog .pick").get_by_text(part, exact=True).click()
+            page.locator(".sheet .pick").get_by_text(part, exact=True).click()
             page.wait_for_timeout(200)
-        expect(page.locator("#place")).to_have_value(str(files))
+        expect(page.locator("#path")).to_have_value(str(files))
         picture("add-folder")
-        page.locator("dialog").get_by_role("button", name="Share it").click()
+        page.locator(".sheet").get_by_role("button", name="Share it").click()
         see("Who should have Files?")
-        page.locator("dialog").get_by_role("switch", name="Other").click()
+        page.locator(".sheet").get_by_role("switch", name="Other").click()
         see("Waiting for Other to accept it")
         picture("who")
         click("Done")
@@ -232,7 +261,7 @@ def browse(a, b, files, copy):
         picture("settings")
         page.get_by_role("switch", name="Tell me in this browser").click()
         expect(page.get_by_role("switch", name="Tell me in this browser")).to_be_checked()
-        page.locator("#own").fill("Desk")
+        page.locator("#name").fill("Desk")
         click("Done")
         until("the name", lambda: a.ask("state")["device"]["name"] == "Desk")
         a.ask("rename", name="Laptop")
@@ -270,12 +299,12 @@ def browse(a, b, files, copy):
         until("the restored file", lambda: (copy / "harbour.png").exists())
         see("Restored.")
 
-        page.goto(f"http://localhost:{a.port + 1}/#/rules/" + a.ask("state")["folders"][0]["id"])
+        page.goto(address("/folder/" + a.ask("state")["folders"][0]["id"] + "/rules"))
         see("Leaving a file out never deletes it")
-        page.locator("#rule").press_sequentially("*.png")
+        page.locator("#line").press_sequentially("*.png")
         see("This would leave out 1 file")
         picture("rules")
-        expect(page.locator("#rule")).to_be_focused()
+        expect(page.locator("#line")).to_be_focused()
         page.keyboard.press("Enter")
         see("harbour.png")
         until("the list on the other side", lambda: "*.png" in (copy / ".samefoldignore").read_text())
@@ -296,26 +325,36 @@ def browse(a, b, files, copy):
 
         for width, height, look in ((390, 844, "dark"), (320, 640, "light"), (820, 1100, "dark"), (1040, 720, "light")):
             page.set_viewport_size({"width": width, "height": height})
-            page.evaluate("look => localStorage.setItem('samefold-look', look)", look)
-            for where in ("home", "list", "folder", "rules", "device"):
+            page.goto(address("/"))
+            if page.evaluate("document.documentElement.dataset.look || 'dark'") != look:
+                page.locator(".icon.in-dark" if look == "light" else ".icon.in-light").click()
+                page.locator(f"html[data-look={look}]").wait_for()
+            for where in ("home", "list", "folder", "rules", "device", "sheet"):
                 state = a.ask("state")
-                page.goto(f"http://localhost:{a.port + 1}/#/{where}/" + (state["devices"][0]["id"] if where == "device" else state["folders"][0]["id"]))
-                page.reload()
+                number = state["devices"][0]["id"] if where == "device" else state["folders"][0]["id"]
+                page.goto(address({"home": "/", "list": "/changes", "folder": "/folder/" + number, "rules": f"/folder/{number}/rules", "device": "/device/" + number,
+                                   "sheet": "/add-folder"}[where]))
                 expect(page.locator(".desk")).to_be_visible(timeout=10000)
                 page.wait_for_timeout(200)
                 check(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{where} is too wide at {width}")
-                if where in ("home", "list", "rules"):
+                # Where the browser puts things, because a missing end tag shows only there.
+                check(page.evaluate("""() => [...document.querySelectorAll('p, .line, .search, .foot')].every(e =>
+                    !e.matches('p') || !e.querySelector('div, p, section, input, svg:not(.gold svg)'))"""), f"{where} is nested wrongly")
+                check(page.evaluate("""() => [...document.querySelectorAll('.line')].filter(e => e.offsetParent).every(line => line.children.length > 1 || line.querySelector(':scope > .grow > p'))"""), f"a row in {where} is split")
+                if where in ("home", "list", "rules", "sheet"):
                     picture(f"{width}-{where}")
         page.set_viewport_size({"width": 1360, "height": 850})
-        page.goto(f"http://localhost:{a.port + 1}/#/home")
+        page.goto(address("/"))
         a.stop()
-        see("Connecting")
+        see("Connection lost")
         a.start()
+        # The page loads itself again.
+        expect(page.locator("#fluxion-connection-banner")).to_have_count(0, timeout=40000)
         see("1 of 1 device connected")
         click("Log out")
         see("Log in")
-        check(page.evaluate("localStorage.getItem('samefold-key')") is None, "the key is gone")
-        check(context.cookies() == [], "no cookies")
+        page.go_back()
+        see("Log in to Samefold")
         faults = [fault for fault in faults if "ERR_CONNECTION" not in fault and "ERR_INCOMPLETE" not in fault and "network" not in fault.lower()]
         check(not faults, faults)
         browser.close()

@@ -15,9 +15,9 @@
 
 (asdf:defsystem "samefold/program"
   :description "The background program and the command line."
-  :depends-on ("samefold" "com.inuoe.jzon" "hunchentoot" (:require "sb-bsd-sockets"))
+  :depends-on ("samefold" "com.inuoe.jzon" "fluxion/hunchentoot" "fluxion/client" (:require "sb-bsd-sockets"))
   :serial t
-  :components ((:file "service") (:file "control") (:file "notices") (:file "web") (:file "cli")))
+  :components ((:file "service") (:file "control") (:file "notices") (:file "web-script") (:file "web") (:file "web-pages") (:file "cli")))
 
 (asdf:defsystem "samefold/tests"
   :depends-on ("samefold/program" "bordeaux-threads" "fiveam")

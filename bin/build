@@ -3,9 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 mkdir -p build
-sbcl --noinform --non-interactive --no-userinit --eval '(require :asdf)' \
-  --eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
-  --eval '(push (uiop:getcwd) asdf:*central-registry*)' --eval '(ql:quickload :samefold/program :silent t)' \
+lib/fetch
+sbcl --noinform --non-interactive --no-userinit --load lib/load.lisp --eval '(ql:quickload :samefold/program :silent t)' \
   --eval '(sb-ext:save-lisp-and-die "build/samefold.new" :executable t :save-runtime-options t
             :toplevel (lambda () (sb-ext:disable-debugger) (samefold/cli:main (rest sb-ext:*posix-argv*))))' > build/log 2>&1 ||
   { tail -20 build/log >&2; exit 1; }
