@@ -68,8 +68,9 @@ The commands in =samefold help= do most of the same things without a page.
 * Notices
 
 Samefold tells you on your desktop when a share request, a file with two versions or a
-large deletion is waiting. Clicking one opens the app at the right place, if your desktop
-allows that. It needs =notify-send= and a desktop that shows notices. The
+large deletion is waiting. Clicking one opens the app at the right place, on
+any desktop whose notices can be clicked. Rhizome also switches to the app's window if it
+is already open; elsewhere that is up to the desktop. It needs =notify-send= and a desktop that shows notices. The
 web page can do the same while it is open, once you allow it in Settings. To turn the
 desktop ones off, use Settings or =samefold tell-me off=.
 
@@ -118,7 +119,8 @@ PORT=25318 sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --loa
 uv run --no-project --with playwright python check.py http://127.0.0.1:25318   # in another terminal
 #+end_src
 
-It needs [[https://github.com/parenworks/Fluxion][Fluxion]] in a sibling directory, or set =FLUXION_ROOT=. The two-device
+This is samefold.paren.works, not the page that Samefold itself serves. Only this public
+site uses Fluxion. It needs [[https://github.com/parenworks/Fluxion][Fluxion]] in a sibling directory, or set =FLUXION_ROOT=. The two-device
 example is a simulation in the browser. The page loads none of the Samefold program.
 
 To redraw the wordmarks, icon and preview card after changing =brand/mark.svg=:

@@ -534,3 +534,9 @@
           do (incf stops (nth-value 2 (samefold/simulator:simulate seed :devices (+ 2 (mod seed 3)) :steps (+ 6 (mod seed 60))
                                                                         :chain (evenp (floor seed 3)) :rules t))))
     (is (< 1000 stops))))
+
+(test checksums-are-sha-256
+  (dolist (size '(0 1 55 56 63 64 65 1000 100003))
+    (let ((content (coerce (loop for i below size collect (mod (* i 31) 256)) 'octets)))
+      (is (equal (ironclad:byte-array-to-hex-string (ironclad:digest-sequence :sha256 content)) (samefold::hash-content content)))))
+  (is (equal "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" (samefold::hash-content (text "")))))

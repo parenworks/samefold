@@ -5,7 +5,16 @@
 (in-package #:samefold)
 
 (defun hash-content (content)
-  (ironclad:byte-array-to-hex-string (ironclad:digest-sequence :sha256 content)))
+  "The SHA-256 of CONTENT as text. OpenSSL does this more than ten times as fast as Lisp."
+  (declare (type octets content))
+  (let ((digest (make-array 32 :element-type '(unsigned-byte 8))))
+    (sb-sys:with-pinned-objects (content digest)
+      (unless (= 1 (cffi:foreign-funcall "EVP_Digest" :pointer (sb-sys:vector-sap content) :size (length content)
+                                                      :pointer (sb-sys:vector-sap digest) :pointer (cffi:null-pointer)
+                                                      :pointer (cffi:foreign-funcall "EVP_sha256" :pointer)
+                                                      :pointer (cffi:null-pointer) :int))
+        (refuse 'samefold-error "OpenSSL could not work out a checksum.")))
+    (ironclad:byte-array-to-hex-string digest)))
 
 (defstruct (entry (:copier nil))
   "One version of one file. HASH is NIL when this version is a deletion. EDITS
