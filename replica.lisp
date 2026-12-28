@@ -11,7 +11,7 @@
 (in-package #:samefold)
 
 (defgeneric visible-names (store))
-(defgeneric visible-hash (store name) (:documentation "The content's hash and its time, or NIL."))
+(defgeneric visible-hash (store name) (:documentation "The content's hash, its time and its size, or NIL."))
 (defgeneric visible-content (store name))
 (defgeneric put-slot (store slot content time) (:documentation "Write CONTENT to a private slot."))
 (defgeneric slots (store))
@@ -54,10 +54,17 @@ old counts are never mistaken for new ones.")
    (by-hash :initform (make-hash-table :test #'equal) :reader by-hash
             :documentation "The names that hold each content.")
    (positions :initform (make-hash-table :test #'equal) :reader positions)
+   (owner :initarg :owner :initform "" :reader replica-owner :documentation "This device, as BY names it.")
+   (lock :initform (sb-thread:make-mutex :name "folder") :reader replica-lock)
    (report :initarg :report :initform nil :reader replica-report)))
 
-(defun tell (replica what name)
-  (when (replica-report replica) (funcall (replica-report replica) what name)))
+(defmacro holding ((replica) &body body)
+  "Run BODY while no other connection can use REPLICA. Never wait for another
+device inside this: two devices could then be waiting for each other."
+  `(sb-thread:with-recursive-lock ((replica-lock ,replica)) ,@body))
+
+(defun tell (replica what entry)
+  (when (replica-report replica) (funcall (replica-report replica) what entry)))
 
 (defun entry-for (replica name) (gethash name (entries replica)))
 
@@ -77,10 +84,10 @@ old counts are never mistaken for new ones.")
     (save-record (replica-store replica) :entry entry :number number :done done)
     (note-entry replica entry number)))
 
-(defun open-replica (store &key report)
+(defun open-replica (store &key report (owner ""))
   "Read what STORE has recorded, and finish or undo whatever a crash interrupted."
   (multiple-value-bind (id entries plans positions) (load-record store)
-    (let ((replica (make-instance 'replica :store store :id id :report report)))
+    (let ((replica (make-instance 'replica :store store :id id :report report :owner owner)))
       (loop for (entry . number) in entries do (note-entry replica entry number))
       (loop for (peer . position) in positions do (setf (gethash peer (positions replica)) position))
       (dolist (plan plans) (settle replica plan))
@@ -92,14 +99,15 @@ old counts are never mistaken for new ones.")
 
 (defun notice (replica name)
   "Record any change a person has made to NAME, and return its current entry."
-  (multiple-value-bind (hash time) (visible-hash (replica-store replica) name)
+  (multiple-value-bind (hash time size) (visible-hash (replica-store replica) name)
     (let ((known (entry-for replica name)))
       (unless (equal hash (and known (entry-hash known)))
-        (setf known (make-entry :name name :hash hash :time (or time 0)
+        (setf known (make-entry :name name :hash hash :time (or time 0) :size (or size 0)
+                                :by (replica-owner replica)
                                 :edits (add-edit (replica-id replica)
                                                  (and known (entry-edits known)))))
         (save-entry replica known)
-        (tell replica (if hash :changed-here :deleted-here) name))
+        (tell replica (if hash :changed-here :deleted-here) known))
       known)))
 
 (defun scan (replica)
@@ -171,9 +179,10 @@ file first."
         when (and content (equal hash (hash-content content))) return content))
 
 (defun receive (replica theirs fetch)
-  "Take account of THEIRS, a version from another device. FETCH takes a
-list of hashes and returns their contents, or NIL for any it cannot get. Return true once nothing more needs doing. NIL means
-try again later: the content was not available or the file kept changing."
+  "Take account of THEIRS, a version from another device. FETCH takes a list
+of hashes and returns their contents, or NIL for any it cannot get. Return true once
+nothing more needs doing. NIL means try again later: the content was not available or
+the file kept changing."
   (flet ((get-content (hash)
            (when hash
              (or (content-of replica hash)
@@ -189,7 +198,7 @@ try again later: the content was not available or the file kept changing."
                        (t (let ((content (get-content (entry-hash entry))))
                             (when (and (entry-hash entry) (null content)) (return nil))
                             (when (change-file replica entry (and mine (entry-hash mine)) content)
-                              (tell replica (if (entry-hash entry) :received :deleted) name)
+                              (tell replica (if (entry-hash entry) :received :deleted) entry)
                               t))))))
           (cond ((and mine (same-content-p mine theirs))
                  (case order
@@ -208,7 +217,7 @@ try again later: the content was not available or the file kept changing."
                                               (receive replica (conflict-copy loser)
                                                        (constantly (list content))))))))
                        (unless copied (return nil))
-                       (when (entry-hash loser) (tell replica :conflict name))
+                       (when (entry-hash loser) (tell replica :conflict loser))
                        (when (become (joined winner loser)) (return t)))))))))))
 
 (defparameter *group-files* 256)
@@ -245,7 +254,7 @@ and not a few times each. Return the ones that still need RECEIVE."
       (dolist (plan plans) (place store (plan-slot plan) (entry-name (plan-entry plan))))
       (make-files-durable store)
       (dolist (plan plans)
-        (cond ((settle replica plan) (tell replica :received (entry-name (plan-entry plan))))
+        (cond ((settle replica plan) (tell replica :received (plan-entry plan)))
               (t (push (plan-entry plan) left))))
       (make-durable store))
     left))
@@ -298,23 +307,61 @@ A file that has only moved is not counted: its content is in CHANGES under a new
                              :reason (format nil "The other device deleted ~D of ~D files. Nothing was changed here."
                                              gone live)))))
 
+(defparameter *fetch-bytes* (* 32 1024 1024) "Stop to use what has arrived after this much.")
+
+(defun bring-in-some (replica changes fetch)
+  "Deal with CHANGES, and return those that have to wait. The rules run with the
+folder held, using only contents that are already here, and note what they lack.
+Those are then fetched with the folder free, and the rules run again."
+  (let ((here (make-hash-table :test #'equal)) (asked (make-hash-table :test #'equal)) (wanted '()))
+    (flet ((find-here (hashes)
+             (loop for hash in hashes for content = (gethash hash here)
+                   unless (or content (gethash hash asked)) do (pushnew hash wanted :test #'string=)
+                   collect content)))
+      (loop
+        (setf wanted '())
+        (holding (replica)
+          (setf changes (remove-if (lambda (entry) (receive replica entry #'find-here))
+                                   (receive-new replica changes #'find-here))))
+        (when (or (null changes) (null wanted)) (return changes))
+        (let ((needed (make-hash-table :test #'equal)))
+          (dolist (entry changes) (setf (gethash (entry-hash entry) needed) t))
+          (loop for hash being the hash-keys of here unless (gethash hash needed) do (remhash hash here)))
+        (setf wanted (nreverse wanted))
+        (loop with bytes = 0
+              while (and wanted (< bytes *fetch-bytes*))
+              do (let ((some (loop repeat *window* while wanted collect (pop wanted))))
+                   (loop for hash in some for content in (funcall fetch some)
+                         do (setf (gethash hash asked) t)
+                            (when (and content (equal hash (hash-content content)))
+                              (setf (gethash hash here) content)
+                              (incf bytes (length content))))))))))
+
+(defun bring-in (replica changes fetch)
+  "Deal with CHANGES a group at a time. Return those that have to wait."
+  (let ((left (loop while changes
+                    append (bring-in-some replica (loop repeat *group-files* while changes collect (pop changes))
+                                          fetch))))
+    ;; A file cannot take the place of a folder, or a folder of a file, until the
+    ;; old one has gone. So go round again for as long as that helps.
+    (loop while left
+          do (let ((after (bring-in-some replica left fetch)))
+               (when (= (length after) (length left)) (return))
+               (setf left after)))
+    left))
+
 (defun pull (replica peer ask fetch &key allow-deletions)
   "Bring in PEER's changes. ASK takes a position and returns entries and the next
 position. The position moves on only when every change has been dealt with."
-  (scan replica)
-  (multiple-value-bind (changes position) (funcall ask (gethash peer (positions replica)))
+  (multiple-value-bind (changes position)
+      (funcall ask (holding (replica) (scan replica) (gethash peer (positions replica))))
     (dolist (entry changes)
       (unless (safe-name-p (entry-name entry))
         (refuse 'bad-message "The other device sent a file name that is not allowed.")))
-    (unless allow-deletions (check-deletions replica changes))
-    ;; A file cannot take the place of a folder, or a folder of a file, until the
-    ;; old one has gone. So go round again for as long as that helps.
-    (let* ((waiting (loop for before = nil then waiting
-                          for waiting = (receive-new replica changes fetch) then (remove-if (lambda (entry) (receive replica entry fetch)) waiting)
-                          until (or (null waiting) (and before (= (length before) (length waiting))))
-                          finally (return waiting)))
-           (complete (null waiting)))
+    (unless allow-deletions (holding (replica) (check-deletions replica changes)))
+    (let ((complete (null (bring-in replica changes fetch))))
       (when complete
-        (save-record (replica-store replica) :position (cons peer position))
-        (setf (gethash peer (positions replica)) position))
+        (holding (replica)
+          (save-record (replica-store replica) :position (cons peer position))
+          (setf (gethash peer (positions replica)) position)))
       complete)))

@@ -12,7 +12,7 @@
 (defun say (control &rest arguments) (format t "~?~%" control arguments) (finish-output))
 
 (defun describe-change (&optional who)
-  (lambda (what name)
+  (lambda (what entry &aux (name (samefold::entry-name entry)))
     (say "  ~@[~7A ~]~A" who (ecase what
                                (:changed-here (format nil "you changed ~A" name))
                                (:deleted-here (format nil "you deleted ~A" name))

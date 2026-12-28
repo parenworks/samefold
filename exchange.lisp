@@ -12,6 +12,12 @@
 (defconstant +want+ 12)
 (defconstant +block+ 13)
 (defconstant +your-turn+ 14)
+(defconstant +trouble+ 15)
+
+(define-condition trouble-there (samefold-error) ())
+
+(deftype link-trouble () "Conditions after which the connection cannot be used."
+  '(or cut-off too-slow bad-message peer-refused))
 
 (defparameter *block-size* (* 512 1024))
 (defparameter *batch-size* 500 "Entries in one message.")
@@ -28,10 +34,16 @@
     (refuse 'bad-message "A message with the wrong parts."))
   value)
 
+(defun receive-changes (link)
+  (multiple-value-bind (type content) (receive-message link)
+    (cond ((= type +changes+) (decode content))
+          ((= type +trouble+) (refuse 'trouble-there "The other device cannot use this folder just now."))
+          (t (refuse 'bad-message "Message ~D came when changes were expected." type)))))
+
 (defun ask-changes (link position)
   (send-value link +ask+ (if position (list (car position) (cdr position)) (list "" 0)))
   (loop with entries = '()
-        for (more id number items) = (check-shape (receive-value link +changes+) 'integer 'string 'integer 'list)
+        for (more id number items) = (check-shape (receive-changes link) 'integer 'string 'integer 'list)
         do (setf entries (nconc entries (mapcar #'list-entry items)))
            (when (> (length entries) 1000000) (refuse 'bad-message "Too many files."))
         while (= more 1)
@@ -71,8 +83,9 @@ for all of them. The other device answers in the order it was asked."
                                 (incf read *block-size*))
                        (and whole content))))))))
 
-(defun answer (link replica)
-  "Answer the other device until it says it is this one's turn."
+(defun answer (link replica problem)
+  "Answer the other device until it says it is this one's turn. PROBLEM is called
+with an error that only concerns this folder."
   (let ((held-hash nil) (held nil))
     (loop
       (multiple-value-bind (type content) (receive-message link)
@@ -80,29 +93,41 @@ for all of them. The other device answers in the order it was asked."
           (cond ((= type +your-turn+) (return))
                 ((= type +ask+)
                  (destructuring-bind (id number) (check-shape value 'string 'integer)
-                   (scan replica)
-                   (multiple-value-bind (entries position) (changes-since replica (cons id number))
-                     (loop for items = (loop repeat *batch-size* while entries collect (entry-list (pop entries)))
+                   (multiple-value-bind (entries position)
+                       (handler-case (holding (replica) (scan replica) (changes-since replica (cons id number)))
+                         (error (condition)
+                           (funcall problem condition)
+                           (values :trouble nil)))
+                     (if (eq entries :trouble)
+                         (send-value link +trouble+ '())
+                      (loop for items = (loop repeat *batch-size* while entries collect (entry-list (pop entries)))
                            do (send-value link +changes+ (list (if entries 1 0) (car position) (cdr position) items))
-                           while entries))))
+                           while entries)))))
                 ((= type +want+)
                  (destructuring-bind (hash at) (check-shape value 'string 'integer)
                    (unless (equal hash held-hash)
-                     (setf held (content-of replica hash) held-hash (and held hash)))
+                     (setf held (holding (replica) (content-of replica hash)) held-hash (and held hash)))
                    (send-value link +block+
                                (if (and held (<= at (length held)))
                                    (list 1 (length held) (subseq held at (min (length held) (+ at *block-size*))))
                                    (list 0 0 (make-array 0 :element-type '(unsigned-byte 8)))))))
                 (t (refuse 'bad-message "Message ~D is not known." type))))))))
 
-(defun exchange (link replica &key allow-deletions)
-  "Bring both folders together. Return true if this side dealt with every change."
+(defun exchange (link replica &key allow-deletions problem)
+  "Bring both folders together. Return true if this side dealt with every change. If
+PROBLEM is given, it is called with an error that only concerns this folder, and the
+link can still be used for others."
   (let ((peer (id-string (link-peer link))) (complete nil))
     (flet ((bring-in ()
-             (setf complete (pull replica peer (lambda (position) (ask-changes link position))
-                                  (lambda (hashes) (fetch-contents link hashes))
-                                  :allow-deletions allow-deletions))
-             (send-value link +your-turn+ '())))
-      (cond ((link-initiator-p link) (bring-in) (answer link replica))
-            (t (answer link replica) (bring-in))))
+             (handler-bind ((error (lambda (condition)
+                                     (unless (or (null problem) (typep condition 'link-trouble))
+                                       (funcall problem condition)
+                                       (return-from bring-in (send-value link +your-turn+ '()))))))
+               (setf complete (pull replica peer (lambda (position) (ask-changes link position))
+                                    (lambda (hashes) (fetch-contents link hashes))
+                                    :allow-deletions allow-deletions)))
+             (send-value link +your-turn+ '()))
+           (answer-first () (answer link replica (or problem #'error))))
+      (cond ((link-initiator-p link) (bring-in) (answer-first))
+            (t (answer-first) (bring-in))))
     complete))

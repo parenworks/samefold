@@ -67,18 +67,19 @@
       (prog1 (get-value 0) (unless (= at end) (bad))))))
 
 (defun entry-list (entry)
-  (list (entry-name entry) (or (entry-hash entry) "") (entry-time entry)
+  (list (entry-name entry) (or (entry-hash entry) "") (entry-time entry) (entry-size entry) (entry-by entry)
         (loop for (device . count) in (entry-edits entry) collect (list device count))))
 
 (defun list-entry (list)
   "The entry in LIST, or a refusal if any part of it is not what it should be."
   (flet ((check (true) (unless true (refuse 'bad-message "A file entry that is not valid."))))
-    (check (and (listp list) (= 4 (length list))))
-    (destructuring-bind (name hash time edits) list
+    (check (and (listp list) (= 6 (length list))))
+    (destructuring-bind (name hash time size by edits) list
       (check (and (stringp name) (<= (length name) 1000) (safe-name-p name)))
       (check (and (stringp hash)
                   (or (string= hash "")
                       (and (= 64 (length hash)) (every (lambda (c) (find c "0123456789abcdef")) hash)))))
+      (check (and (typep size '(integer 0 #.(ash 1 60))) (stringp by) (<= (length by) 64)))
       (check (and (typep time '(integer 0 #.(ash 1 40))) (consp edits) (<= (length edits) 1000)))
       (loop for (edit . rest) on edits
             do (check (and (listp edit) (= 2 (length edit)) (stringp (first edit))
@@ -87,5 +88,5 @@
                            (or (null rest)
                                (and (listp (first rest)) (stringp (first (first rest)))
                                     (string< (first edit) (first (first rest))))))))
-      (make-entry :name name :hash (if (string= hash "") nil hash) :time time
+      (make-entry :name name :hash (if (string= hash "") nil hash) :time time :size size :by by
                   :edits (loop for (device count) in edits collect (cons device count))))))

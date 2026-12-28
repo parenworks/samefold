@@ -9,10 +9,13 @@
 
 (defstruct (entry (:copier nil))
   "One version of one file. HASH is NIL when this version is a deletion. EDITS
-counts the changes made on each device, as an alist sorted by device."
+counts the changes made on each device, as an alist sorted by device. BY is the
+device that made this version. It is only for people to read, and decides nothing."
   (name "" :type string :read-only t)
   (hash nil :type (or null string) :read-only t)
   (time 0 :type (integer 0) :read-only t)
+  (size 0 :type (integer 0) :read-only t)
+  (by "" :type string :read-only t)
   (edits '() :type list :read-only t))
 
 (defun edits-on (device edits) (or (cdr (assoc device edits :test #'string=)) 0))
@@ -47,6 +50,7 @@ versions, whatever its own clock says."
 (defun joined (winner other)
   "WINNER, now also recorded as having seen OTHER."
   (make-entry :name (entry-name winner) :hash (entry-hash winner)
+              :size (entry-size winner) :by (entry-by winner)
               :time (if (same-content-p winner other)
                         (max (entry-time winner) (entry-time other))
                         (entry-time winner))
@@ -77,6 +81,7 @@ that find the same conflict separately then make the same copy, and one that fin
 it late does not undo what people have since done to the copy."
   (make-entry :name (conflict-name (entry-name loser) (entry-hash loser))
               :hash (entry-hash loser) :time (entry-time loser)
+              :size (entry-size loser) :by (entry-by loser)
               :edits (list (cons (origin loser) 1))))
 
 (defun safe-name-p (name)

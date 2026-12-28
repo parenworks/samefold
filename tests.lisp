@@ -268,9 +268,9 @@
                                         :accepted))))
                  (unless (or (eq result :accepted) (typep result 'bad-message))
                    (fail "~A" result)))))
-    (dolist (bad (list (list "../x" "" 0 '(("a" 1))) (list "x" "zz" 0 '(("a" 1))) (list "x" "" 0 '())
-                       (list "x" "" 0 '(("b" 1) ("a" 1))) (list "x" "" 0 '(("a" 1) ("a" 2)))
-                       (list "x" "" 0 '(("a" 0))) (list "x" "" -1 '(("a" 1))) 5 '()))
+    (dolist (bad (list (list "../x" "" 0 0 "" '(("a" 1))) (list "x" "zz" 0 0 "" '(("a" 1))) (list "x" "" 0 0 "" '())
+                       (list "x" "" 0 0 "" '(("b" 1) ("a" 1))) (list "x" "" 0 0 "" '(("a" 1) ("a" 2)))
+                       (list "x" "" 0 0 "" '(("a" 0))) (list "x" "" -1 0 "" '(("a" 1))) 5 '()))
       (signals bad-message (samefold::list-entry bad)))))
 
 ;;; ------------------------------------------------------------ real folders
@@ -444,3 +444,16 @@
 (test devices-that-only-meet-through-another-agree ; 11011
   (loop for seed from 1 to 3000 do (samefold/simulator:simulate seed :devices 3 :steps (+ 10 (mod seed 60)) :chain t))
   (pass))
+
+(test a-long-record-is-rewritten
+  (with-folders (a b)
+    (dotimes (i 700) (put "one" "first.txt" (format nil "~D" i))
+      (let ((disk (open-disk (file "one" "")))) (samefold::scan (open-replica disk)) (close-disk disk)))
+    (let ((path (file "one" ".samefold/record")))
+      (flet ((size () (with-open-file (in path) (file-length in))))
+        (is (equal '(t t) (together a b)))
+        (loop repeat 700 do (put "one" "first.txt" (princ-to-string (random 1000000)))
+          (let ((disk (open-disk (file "one" "")))) (samefold::scan (open-replica disk)) (close-disk disk)))
+        (is (< (size) 250000) "~D bytes" (size))))
+    (is (equal '(t t) (together a b)))
+    (is (equal (shown "one") (shown "two")))))

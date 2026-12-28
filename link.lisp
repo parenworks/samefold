@@ -8,6 +8,7 @@
   ((stream :initarg :stream :reader link-stream)
    (own :initarg :own :reader link-own)
    (peer :initarg :peer :reader link-peer :documentation "The other device's ID, proved by TLS.")
+   (host :initarg :host :initform nil :reader link-host :documentation "The other end's address, as text.")
    (initiator-p :initarg :initiator-p :reader link-initiator-p)))
 
 (defparameter *greeting-limit* 15 "Seconds to finish connecting.")
@@ -29,7 +30,13 @@
   (declare (ignore ok store))
   1)
 
-(defun secure (socket device initiator-p approved-p)
+(defun peer-host (socket)
+  (let ((address (ignore-errors (usocket:get-peer-address socket))))
+    (typecase address
+      (string address)
+      (vector (if (= 4 (length address)) (format nil "~{~D~^.~}" (coerce address 'list)) (usocket:host-to-hostname address))))))
+
+(defun secure (whole device initiator-p approved-p &aux (socket (usocket:socket-stream whole)))
   (let ((context (cl+ssl:make-context
                   :min-proto-version cl+ssl::+tls1-3-version+
                   :session-cache-mode cl+ssl:+ssl-sess-cache-off+
@@ -53,7 +60,7 @@
                (unless (funcall approved-p peer)
                  (refuse 'peer-refused "Device ~A is not approved." (id-string peer)))
                (setf ready t)
-               (make-instance 'link :stream stream :own (device-id device)
+               (make-instance 'link :stream stream :host (peer-host whole) :own (device-id device)
                                     :peer peer :initiator-p initiator-p))))
       (unless ready
         (ignore-errors (close (or stream socket) :abort t))))))
@@ -62,17 +69,18 @@
   "Connect to HOST:PORT as DEVICE and return a link.
 APPROVED-P is called with the other device's ID before any message is read or
 sent, and the connection closes unless it returns true."
-  (secure (usocket:socket-stream
-           (handler-case (usocket:socket-connect host port :element-type '(unsigned-byte 8) :timeout 10)
-             ((or usocket:socket-condition usocket:ns-condition) ()
-               (refuse 'cut-off "No answer from ~A port ~D." host port))))
+  (secure (handler-case (usocket:socket-connect host port :element-type '(unsigned-byte 8) :timeout 10)
+            ((or usocket:socket-condition usocket:ns-condition) ()
+              (refuse 'cut-off "No answer from ~A port ~D." host port)))
           device t approved-p))
 
 (defun accept (listener device approved-p)
   "Wait for a connection on the usocket LISTENER. Otherwise like CONNECT."
-  (secure (usocket:socket-stream
-           (usocket:socket-accept listener :element-type '(unsigned-byte 8)))
-          device nil approved-p))
+  (welcome (usocket:socket-accept listener :element-type '(unsigned-byte 8)) device approved-p))
+
+(defun welcome (socket device approved-p)
+  "Turn SOCKET, a connection that has just come in, into a link."
+  (secure socket device nil approved-p))
 
 (defun close-link (link) (ignore-errors (close (link-stream link))))
 

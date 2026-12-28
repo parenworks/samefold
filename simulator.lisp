@@ -92,7 +92,7 @@
 
 (define-step visible-names (m) (sort (loop for name being the hash-keys of (files m) collect name) #'string<))
 (define-step visible-hash (m name)
-  (let ((file (gethash name (files m)))) (and file (values (hash-content (car file)) (cdr file)))))
+  (let ((file (gethash name (files m)))) (and file (values (hash-content (car file)) (cdr file) (length (car file))))))
 (define-step visible-content (m name) (car (gethash name (files m))))
 (defun may-undo (machine function) (when *in-group* (push function (undo machine))))
 (define-step make-files-durable (m) (setf (undo m) '()))
@@ -165,12 +165,19 @@
 (defun running (machine)
   (or (replica machine)
       (setf (replica machine)
-            (open-replica machine :report (lambda (what name) (story "~A: ~(~A~) ~A" (id machine) what name))))))
+            (open-replica machine :report (lambda (what entry) (story "~A: ~(~A~) ~A" (id machine) what (entry-name entry)))))))
+
+(defvar *meeting* nil "A function that has some other two devices meet.")
 
 (defun meet (here there)
-  "HERE brings in changes from THERE. Return true if everything was dealt with."
+  "HERE brings in changes from THERE. Return true if everything was dealt with.
+While HERE waits for THERE, either may be busy with another device."
   (let ((mine (running here)) (theirs (running there)))
-    (flet ((unreliable () (when (and *trouble* (chance 6)) (story "connection lost") (error 'cut-off))))
+    (flet ((unreliable ()
+             (when *trouble*
+               (when (and *meeting* (chance 8))
+                 (let ((meet *meeting*) (*meeting* nil)) (story "(meanwhile") (funcall meet) (story ")")))
+               (when (chance 6) (story "connection lost") (error 'cut-off)))))
       (pull mine (id there)
             (lambda (position) (unreliable) (scan theirs) (changes-since theirs position))
             (lambda (hashes) (loop for hash in hashes do (unreliable) collect (samefold::content-of theirs hash)))
@@ -193,7 +200,7 @@ signal SIMULATION-FAILED."
          (machines (loop for i below devices
                          collect (make-instance 'machine :id (string (code-char (+ 65 i)))
                                                          :clock (+ 1000 (random 400 *random*))))))
-    (flet ((others (here)
+    (labels ((others (here)
              (let ((at (position here machines)))
                (loop for there in machines for i from 0
                      when (if chain (= 1 (abs (- i at))) (/= i at)) collect there)))
@@ -201,10 +208,14 @@ signal SIMULATION-FAILED."
              (error 'simulation-failed :seed seed :problem (apply #'format nil control arguments)
                                        :story (reverse *story*)))
            (attempt (here there)
-             (handler-case (meet here there)
+             (handler-case
+                 (let ((*meeting* (lambda ()
+                                    (let ((one (pick machines)))
+                                      (handler-case (meet one (pick (others one))) (cut-off () nil))))))
+                   (meet here there))
                (cut-off () nil)
-               ;; Either program may have stopped. Restarting the other one too is harmless.
-               (stopped () (incf stops) (crash here) (crash there)))))
+               ;; Any of them may have stopped. Restarting the rest too is harmless.
+               (stopped () (incf stops) (mapc #'crash machines)))))
       (loop repeat steps
             for here = (pick machines) for there = (pick (others here))
             do (cond ((chance 45) (person-acts here))
