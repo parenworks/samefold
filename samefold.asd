@@ -23,5 +23,10 @@
 
 (asdf:defsystem "samefold/trial"
   :description "Two shared folders on one computer, to try by hand."
-  :depends-on ("samefold")
+  :depends-on ("samefold/program")
   :components ((:file "trial/trial")))
+
+(asdf:defsystem "samefold/program"
+  :description "One shared folder between two computers, from the command line."
+  :depends-on ("samefold")
+  :components ((:file "program")))

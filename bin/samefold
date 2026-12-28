@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Keep one folder the same on two computers. Early software: use test files only.
+#
+#   samefold setup FOLDER            make this computer's key and share FOLDER
+#   samefold listen ADDRESS --pair   wait for a new device, then compare six digits
+#   samefold pair ADDRESS            the same, on the other computer
+#   samefold listen ADDRESS          answer approved devices until Ctrl-C
+#   samefold sync ADDRESS            bring the folders together once
+#   samefold watch ADDRESS           keep doing that every few seconds
+#
+# ADDRESS is HOST or HOST:PORT. "listen" takes this computer's own address.
+set -euo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+if [[ $# == 0 || $1 == help || $1 == --help ]]; then sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 0; fi
+if [[ $1 == setup && -n ${2:-} ]]; then set -- setup "$(realpath "$2")"; fi
+exec sbcl --noinform --disable-ldb --lose-on-corruption --end-runtime-options --no-userinit --disable-debugger \
+  --eval '(require :asdf)' --eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
+  --eval "(push #p\"$here/\" asdf:*central-registry*)" --eval '(ql:quickload :samefold/program :silent t)' \
+  --eval '(apply (function samefold/program:main) (rest (member "--" sb-ext:*posix-argv* :test (function string=))))' \
+  --end-toplevel-options -- "$@"

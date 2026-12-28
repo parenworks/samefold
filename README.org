@@ -8,7 +8,8 @@ It is part of [[https://paren.works/][Paren.Works]].
 
 *In development. Use it only with files you can afford to lose.* It keeps two folders
 on one Linux computer the same, over the encrypted connection it will use between
-computers. There is no program for everyday use yet.
+computers. The program for two
+computers is new and has only been tried on one.
 
 - [[file:PROTOCOL.org][Protocol draft]]
 - [[file:site/][Website source]] and [[file:brand/][brand assets]]
@@ -27,6 +28,21 @@ trial/samefold-trial watch   # keeps them the same until you press Ctrl-C
 
 Put files in either folder. =trial/samefold-trial sync= does it once. Replaced and
 deleted files are kept in =.samefold/kept= inside each folder.
+
+* Two computers
+
+Early, and for test files only. =samefold setup FOLDER= on each computer makes its key
+and shares that folder. Then, with the first computer's own address:
+
+#+begin_src sh
+bin/samefold listen ADDRESS --pair    # on the first, then compare the six digits
+bin/samefold pair ADDRESS             # on the second
+bin/samefold listen ADDRESS           # on the first, until Ctrl-C
+bin/samefold watch ADDRESS            # on the second, until Ctrl-C
+#+end_src
+
+Each computer shares one folder for now. It listens only on the address you give, and
+closes the connection to a device you have not approved.
 
 * Tests
 

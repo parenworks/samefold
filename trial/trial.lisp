@@ -2,7 +2,9 @@
 ;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 
-(defpackage #:samefold/trial (:use #:cl #:samefold) (:export #:main))
+(defpackage #:samefold/trial (:use #:cl #:samefold)
+  (:import-from #:samefold/program #:say #:describe-change #:run-and-exit)
+  (:export #:main))
 (in-package #:samefold/trial)
 
 (defparameter *names* '("Desktop" "Laptop"))
@@ -10,17 +12,6 @@
 
 (defun below (directory name)
   (concatenate 'string (sb-ext:native-namestring (uiop:ensure-directory-pathname directory)) name "/"))
-
-(defun say (control &rest arguments) (format t "~?~%" control arguments) (finish-output))
-
-(defun describe-change (who)
-  (lambda (what name)
-    (say "  ~7A ~A" who (ecase what
-                          (:changed-here (format nil "you changed ~A" name))
-                          (:deleted-here (format nil "you deleted ~A" name))
-                          (:received (format nil "received ~A" name))
-                          (:deleted (format nil "removed ~A, and kept a copy" name))
-                          (:conflict (format nil "found two versions of ~A, and kept both" name))))))
 
 (defun both (devices function)
   "Connect the two devices over TLS on this computer and run FUNCTION on both ends."
@@ -75,15 +66,14 @@
       (mapc #'close-disk disks))))
 
 (defun main (command directory &rest options)
-  (handler-case
-      (cond ((equal command "setup") (setup directory) (uiop:quit 0))
-            ((equal command "sync")
-             (let ((good (sync directory (member "--allow-deletions" options :test #'string=))))
-               (say (if good "The folders are the same." "The folders may still differ."))
-               (uiop:quit (if good 0 1))))
-            ((equal command "watch")
-             (say "Keeping the two folders the same. Press Ctrl-C to stop.")
-             (loop (sync directory nil) (sleep 2)))
-            (t (say "Unknown command ~A" command) (uiop:quit 2)))
-    (sb-sys:interactive-interrupt () (say "Stopped.") (uiop:quit 0))
-    (error (condition) (say "~A" condition) (uiop:quit 1))))
+  (run-and-exit
+   (lambda ()
+     (cond ((equal command "setup") (setup directory) t)
+           ((equal command "sync")
+            (let ((good (sync directory (member "--allow-deletions" options :test #'string=))))
+              (say (if good "The folders are the same." "The folders may still differ."))
+              good))
+           ((equal command "watch")
+            (say "Keeping the two folders the same. Press Ctrl-C to stop.")
+            (loop (sync directory nil) (sleep 2)))
+           (t (say "Unknown command ~A" command) nil)))))

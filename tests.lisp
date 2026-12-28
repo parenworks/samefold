@@ -136,6 +136,17 @@
       (declare (ignore client))
       (is (typep server 'bad-message)))))
 
+(test a-silent-device-is-not-waited-for-long
+  (with-devices (a b)
+    (let ((samefold::*silence-limit* 1) (started (get-universal-time)))
+      (is (typep (meet a b (only b) (only a) #'receive-message (lambda (link) (declare (ignore link)) (sleep 3)))
+                 'samefold::too-slow))
+      (is (< (- (get-universal-time) started) 10)))
+    (with-listener (listener port)
+      (let ((samefold::*greeting-limit* 1) (quiet (usocket:socket-connect "127.0.0.1" port)))
+        (unwind-protect (signals samefold::too-slow (accept listener b (constantly t)))
+          (usocket:socket-close quiet))))))
+
 (test both-screens-show-the-same-code
   (with-devices (a b)
     (let ((codes (loop repeat 3 collect

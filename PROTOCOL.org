@@ -132,8 +132,9 @@ no sync logic, so all behave the same.
 
 * Gaps
 
-- A silent device is waited for without limit. Failed pairing attempts are not
-  counted, and approved devices are only saved by the trial program.
+- Failed pairing attempts are not counted.
+- Each computer shares one folder. The two sides do not yet check that they mean the
+  same one.
 - Files are read into memory, so any over 256 MiB are left alone and reported.
 - The record only grows, and so does the kept folder. Both need clearing out.
 - Empty folders, permissions, links and the executable flag are not shared.
