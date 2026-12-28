@@ -1,0 +1,113 @@
+#+title: Samefold protocol, draft 0
+
+28 December 2026. The identity, connection and pairing sections are built and
+tested. Nothing that touches files is built yet.
+
+* Decisions so far
+
+- Our own protocol and programs, not compatible with Syncthing.
+- An Android app is part of the project.
+
+* What it does
+
+You pick a folder and the devices that share it. Each device keeps a full copy
+and works offline. Changes pass directly between devices, with no central
+server. A device joins only after both sides approve it.
+
+* Identity and approval
+
+Each device makes its own Ed25519 key on first run. Its ID is the SHA-256 of the
+public key, shown in Crockford's base 32.
+
+To pair, both screens show the same six digits. You compare them and approve on
+each side. The digits cannot come from the two keys alone. Someone in the middle
+could make keys until both screens matched: a test of that found a match in 0.02
+seconds. So each side also adds a 32-byte random number:
+
+1. The side that connected sends a commitment: a hash of both IDs and its number.
+2. The other side sends its number.
+3. The first side sends its number, and the other checks it against the commitment.
+4. Both compute the digits from both IDs and both numbers.
+
+Someone in the middle then has one chance in a million each time. More than a few
+failed attempts must stop pairing until a person starts it again. A known device still sees only
+the folders you share with it. Removing a device stops future sharing. It cannot
+erase what that device already holds.
+
+* Connection
+
+TLS 1.3 with both sides presenting their key, checked against the approved
+list. The protocol is ours, but the encryption is standard: it is available on
+Linux, Windows and Android, and home-made encryption is a risk for no gain.
+
+The certificates are self-signed. TLS proves that each side holds its private key,
+and Samefold compares the ID with its approved list before reading any message.
+
+A message is a four-byte length, a one-byte type and its content, at most 1 MiB in
+all. The Lisp reader never sees network data.
+
+Devices are found by a broadcast on the local network or a typed address.
+Tailscale addresses work as typed addresses. No public servers at first.
+
+* What is exchanged
+
+- hello: protocol version and features
+- folders: what each side shares, and how far through the other's list it is
+- changes: file entries newer than that point
+- want and block: request part of a file, and its contents
+- bye: a reason for closing
+
+A file entry has its path, kind, size, time, executable flag, version vector,
+deleted flag, whole-file SHA-256 and block hashes. Blocks are fixed-size at
+first. Edits in place then send only what changed.
+
+A version vector counts the edits made on each device. It shows whether one
+version follows another or the two were made separately.
+
+* Rules for never losing a file
+
+1. Two separate edits: keep both. One keeps the name and the other becomes a
+   conflict copy. Every device picks the same one.
+2. An edit beats a delete made separately.
+3. Write to a temporary file, check its hash, sync it to disk, then rename.
+4. Look again just before replacing. If the file changed locally, treat it as a
+   conflict.
+5. Replaced and deleted files go to a local versions folder first.
+6. Each shared folder has a marker. If it is missing, stop. An unplugged disk
+   must never look like a mass delete.
+7. Pause and ask before applying an unusually large delete.
+8. Refuse paths that leave the folder, including through symbolic links.
+9. Names that differ only in case, or that a system cannot store, are reported
+   and not overwritten.
+
+* How we test without Syncthing as a reference
+
+- A simulator runs several devices with random edits, lost connections, wrong
+  clocks and crashes at every step. It checks that devices end up the same and
+  that no unsuperseded content is lost. A failure can be replayed from its seed.
+- The Android app is written in Kotlin from the specification. It is a second,
+  separate implementation, and both must pass the same example messages.
+- Throwaway folders only, until the simulator and a two-machine trial pass.
+  Sync is not a backup, so backups stay.
+
+* Programs
+
+One background service per device owns the files and the state. The command
+line, terminal, web and desktop programs only talk to that service. They hold
+no sync logic, so all behave the same.
+
+- Terminal: Charmed. Web: Fluxion. Desktop: Qt, as in Hypomnema.
+- Android: Kotlin. Android limits
+  background work and folder access, so that needs a trial early.
+- Windows: file names, locked files and change notices all differ. After Linux.
+- iPhone and iPad: iOS does not let an app run continuously in the background.
+  Expect sync when the app is open and at times iOS chooses.
+
+* Open questions and gaps
+
+- Failed pairing attempts are not counted yet, and approved devices are not saved.
+- How long to wait for a silent or slow device before giving up. The current code
+  waits for ever.
+- Blocks cut by content, so an insertion near the start sends less?
+- Encrypted copies on a machine you do not fully trust, such as a VPS?
+- Iroh as another way to connect?

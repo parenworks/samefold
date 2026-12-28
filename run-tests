@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run the tests with Quicklisp's libraries. Needs SBCL and OpenSSL 3 or later.
+cd "$(dirname "$0")" || exit 1
+exec sbcl --noinform --non-interactive --eval '(require :asdf)' \
+  --eval '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
+  --eval '(push (uiop:getcwd) asdf:*central-registry*)' \
+  --eval '(ql:quickload :samefold/tests :silent t)' --eval '(asdf:test-system :samefold)'

@@ -1,0 +1,86 @@
+;;;; link.lisp - an encrypted connection between two devices that know each other
+;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
+
+(in-package #:samefold)
+
+(defclass link ()
+  ((stream :initarg :stream :reader link-stream)
+   (own :initarg :own :reader link-own)
+   (peer :initarg :peer :reader link-peer :documentation "The other device's ID, proved by TLS.")
+   (initiator-p :initarg :initiator-p :reader link-initiator-p)))
+
+;; TLS still proves that the peer holds the private key for the certificate it
+;; shows. This only skips the check that a public authority issued it: Samefold
+;; compares the key with its own list instead, in SECURE.
+(cffi:defcallback accept-self-signed :int ((ok :int) (store :pointer))
+  (declare (ignore ok store))
+  1)
+
+(defun secure (socket device initiator-p approved-p)
+  (let ((context (cl+ssl:make-context
+                  :min-proto-version cl+ssl::+tls1-3-version+
+                  :session-cache-mode cl+ssl:+ssl-sess-cache-off+
+                  :verify-location nil
+                  :verify-mode (logior cl+ssl:+ssl-verify-peer+
+                                       cl+ssl:+ssl-verify-fail-if-no-peer-cert+)
+                  :verify-callback 'accept-self-signed
+                  :certificate-chain-file (certificate-file device)
+                  :private-key-file (key-file device)))
+        (stream nil) (ready nil))
+    (unwind-protect
+         (cl+ssl:with-global-context (context :auto-free-p t)
+           (setf stream (if initiator-p
+                            (cl+ssl:make-ssl-client-stream socket :verify nil)
+                            (cl+ssl:make-ssl-server-stream socket)))
+           (let* ((x509 (cl+ssl:ssl-stream-x509-certificate stream))
+                  (peer (unwind-protect (certificate-id x509) (cl+ssl:x509-free x509))))
+             (when (equalp peer (device-id device))
+               (refuse 'peer-refused "That is this device."))
+             (unless (funcall approved-p peer)
+               (refuse 'peer-refused "Device ~A is not approved." (id-string peer)))
+             (setf ready t)
+             (make-instance 'link :stream stream :own (device-id device)
+                                  :peer peer :initiator-p initiator-p)))
+      (unless ready
+        (ignore-errors (close (or stream socket) :abort t))))))
+
+(defun connect (host port device approved-p)
+  "Connect to HOST:PORT as DEVICE and return a link.
+APPROVED-P is called with the other device's ID before any message is read or
+sent, and the connection closes unless it returns true."
+  (secure (usocket:socket-stream
+           (usocket:socket-connect host port :element-type '(unsigned-byte 8) :timeout 10))
+          device t approved-p))
+
+(defun accept (listener device approved-p)
+  "Wait for a connection on the usocket LISTENER. Otherwise like CONNECT."
+  (secure (usocket:socket-stream
+           (usocket:socket-accept listener :element-type '(unsigned-byte 8)))
+          device nil approved-p))
+
+(defun close-link (link) (ignore-errors (close (link-stream link))))
+
+;;; A message is a four-byte length, a one-byte type and its content.
+
+(defparameter *largest-message* (* 1024 1024))
+
+(defun send-message (link type content)
+  (let ((size (1+ (length content))) (stream (link-stream link)))
+    (when (> size *largest-message*) (refuse 'bad-message "Message too large to send."))
+    (loop for shift in '(24 16 8 0) do (write-byte (ldb (byte 8 shift) size) stream))
+    (write-byte type stream)
+    (write-sequence content stream)
+    (finish-output stream)))
+
+(defun receive-message (link)
+  "Return the next message's type and content. The length is checked before
+anything is allocated for it."
+  (let* ((stream (link-stream link)) (size 0))
+    (flet ((next () (or (read-byte stream nil) (refuse 'bad-message "The connection closed."))))
+      (dotimes (i 4) (setf size (+ (ash size 8) (next))))
+      (unless (<= 1 size *largest-message*)
+        (refuse 'bad-message "Message length ~D is out of range." size))
+      (let ((type (next)) (content (make-array (1- size) :element-type '(unsigned-byte 8))))
+        (unless (= (read-sequence content stream) (1- size))
+          (refuse 'bad-message "The connection closed inside a message."))
+        (values type content)))))

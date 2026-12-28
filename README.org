@@ -1,0 +1,42 @@
+#+title: Samefold
+
+Same folder. Every device.
+
+Samefold will keep your folders the same on the computers and phones you choose.
+Files will go straight from one to another, with no account and no central server.
+It is part of [[https://paren.works/][Paren.Works]].
+
+*In development. It cannot share files yet.* So far two devices can make their own
+keys, connect with TLS 1.3, refuse a device that is not approved, and show the same
+six digits for two people to compare.
+
+- [[file:PROTOCOL.org][Protocol draft]]
+- [[file:site/][Website source]] and [[file:brand/][brand assets]]
+
+* Tests
+
+Needs SBCL, Quicklisp and OpenSSL 3 or later. Every test uses throwaway keys and
+connects only to this machine.
+
+#+begin_src sh
+./run-tests
+#+end_src
+
+* Website
+
+#+begin_src sh
+cd site
+PORT=25318 sbcl --noinform --non-interactive --load ~/quicklisp/setup.lisp --load server.lisp
+uv run --no-project --with playwright python check.py http://127.0.0.1:25318   # in another terminal
+#+end_src
+
+It needs [[https://github.com/parenworks/Fluxion][Fluxion]] in a sibling directory, or set =FLUXION_ROOT=. The two-device
+example is a simulation in the browser. The page loads none of the Samefold program.
+
+To redraw the wordmarks, icon and preview card after changing =brand/mark.svg=:
+
+#+begin_src sh
+uv run --no-project --with fonttools --with brotli --with pillow python brand/render.py
+#+end_src
+
+The Manrope font is under the SIL Open Font License, in =site/fonts/=.

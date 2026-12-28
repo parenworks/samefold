@@ -1,0 +1,46 @@
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap">
+  <a class="brand" href="/" aria-label="Samefold home"><img src="/samefold.svg" width="170" height="34" alt="Samefold"></a>
+  <nav aria-label="Main"><a href="#how">How it works</a><a href="#progress">Progress</a><a href="https://paren.works/projects">Paren.Works</a></nav>
+</header>
+<main id="main">
+  <section class="wrap hero">
+    <p class="status">In development. Nothing to download yet.</p>
+    <h1>Same folder. <em>Every device.</em></h1>
+    <p class="lead">Samefold will keep your folders the same on the computers and phones you choose. Files will go straight from one to another, with no account and no central server.</p>
+  </section>
+  <section class="wrap" id="try" aria-labelledby="try-title">
+    <div class="try-head">
+      <h2 id="try-title">Try it with two devices</h2>
+      <p>Disconnect them, change the list on both, then connect again.</p>
+    </div>
+    <div class="devices">
+      <section class="device" data-device="0" aria-label="Desktop"><h3>Desktop</h3><div class="files"></div></section>
+      <div class="between"><span class="line"></span><button id="connection" type="button" aria-pressed="true">Connected</button><span class="line"></span></div>
+      <section class="device" data-device="1" aria-label="Laptop"><h3>Laptop</h3><div class="files"></div></section>
+    </div>
+    <div class="try-foot"><p id="said" role="status">Both devices have the same file.</p><button id="reset" type="button">Start again</button></div>
+    <p class="small">This is a simulation in your browser. It follows the rules we've written for Samefold, but it isn't the program itself. Nothing you type is sent anywhere.</p>
+    <noscript><p class="small">The simulation needs JavaScript. The rest of the page doesn't.</p></noscript>
+  </section>
+  <section class="band" id="how"><div class="wrap">
+    <h2>How it will work</h2>
+    <div class="points">
+      <article><h3>You approve each device</h3><p>Both screens show the same six digits. If they match, you approve on each one. After that, a device sees only the folders you share with it.</p></article>
+      <article><h3>Both edits are kept</h3><p>If you change a file in two places while they're apart, you get both versions. Replaced and deleted files are set aside first, so you can get them back.</p></article>
+      <article><h3>It works offline</h3><p>Every device has its own full copy. Keep working on a train or a plane, and your changes go across when the devices next meet.</p></article>
+    </div>
+  </div></section>
+  <section class="wrap split" id="progress">
+    <div><h2>Where we are</h2><p>We're starting with the part that has to be right: moving files without losing any. Samefold uses its own protocol, written in Common Lisp, with standard TLS&nbsp;1.3 encryption.</p></div>
+    <ol class="steps">
+      <li class="done"><strong>Two devices can recognise each other</strong><span>Working in tests: separate keys, an encrypted connection and the six-digit check.</span></li>
+      <li class="now"><strong>Rules for keeping files the same</strong><span>Next, with a simulator that disconnects and crashes devices to look for lost files.</span></li>
+      <li><strong>Command line and terminal, on Linux</strong></li>
+      <li><strong>Web and desktop apps</strong></li>
+      <li><strong>Android app</strong></li>
+    </ol>
+  </section>
+  <section class="wrap talk"><h2>Follow along</h2><p>Come and talk to us in <a href="https://web.libera.chat/#paren.works">#paren.works on Libera.Chat</a>. You can join from your browser.</p></section>
+</main>
+<footer class="wrap"><p>Samefold is a <a href="https://paren.works/">Paren.Works</a> project.</p><p>No cookies or tracking.</p></footer>
