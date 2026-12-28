@@ -133,20 +133,22 @@ no sync logic, so all behave the same.
 
 * Gaps
 
-- Each block waits for the one before it, so large files use only part of a fast link.
+- Deletions and replacements wait for the disk one at a time, so thousands are slow.
+- The side that listens cannot yet confirm a large deletion. Connect from it instead.
 - Failed pairing attempts are not counted.
 - Each computer shares one folder. The two sides do not yet check that they mean the
   same one.
 - Files are read into memory, so any over 256 MiB are left alone and reported.
 - The record only grows, and so does the kept folder. Both need clearing out.
 - Empty folders, permissions, links and the executable flag are not shared.
-- A folder and a file with the same name on two devices cannot be brought together.
-  Nothing is lost, but it is reported each time and not resolved.
+- If one device makes a folder and another a file with the same name while apart, they
+  cannot be brought together. Nothing is lost, but it is reported and not resolved.
 - Names that differ only in case, or in how accents are stored, are not checked. That
   matters for Windows, macOS and Android.
 - A program that keeps a file open and writes to it after the exchange writes to the
   kept version.
-- Loss of power is simulated, not tested on real disks.
+- Loss of power is simulated for new files that arrive together, not tested on real
+  disks.
 - Changes are found by looking through the folder, not by notices from the system.
 
 * Open questions
