@@ -286,11 +286,10 @@ ApplicationWindow {
                 spacing: 3
                 Image { visible: win.slim; source: "samefold-desktop.svg"; sourceSize.height: 32; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 8; Layout.bottomMargin: 14 }
                 Image { visible: !win.slim; source: "logo.svg"; sourceSize.height: 30; Layout.topMargin: 10; Layout.leftMargin: 6; Layout.bottomMargin: 16 }
-                Primary { Layout.fillWidth: true; text: win.slim ? "" : "Add a folder"; hint: "Add a folder"; glyph: "plus"; fill: "#ff8f73"; ink: "#1b141f"; onClicked: win.share() }
                 ScrollView {
                     id: places
                     clip: true
-                    Layout.fillWidth: true; Layout.fillHeight: true; Layout.topMargin: 12
+                    Layout.fillWidth: true; Layout.fillHeight: true
                     contentWidth: availableWidth
                     ColumnLayout {
                         width: places.availableWidth

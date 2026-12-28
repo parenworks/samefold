@@ -53,7 +53,6 @@ input:focus{outline:0;border-color:var(--coral)}
 .desk{display:grid;grid-template-columns:236px 316px minmax(0,1fr);height:100vh;height:100dvh}
 .rail{display:flex;flex-direction:column;gap:3px;min-height:0;padding:22px 14px 12px;background:linear-gradient(var(--rail-top),var(--rail) 45%);color:#e6dbe4}
 .rail .logo{height:30px;margin:0 6px 14px;align-self:flex-start}
-.rail .button.main{background:#ff8f73;border-color:#ff8f73;color:#1b141f;margin-bottom:10px}
 .places{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:3px}
 .places h2{margin:18px 0 4px 10px;font:12px Plex,monospace;letter-spacing:.1em;text-transform:uppercase;color:#a99cab}
 .place{display:flex;align-items:center;gap:12px;flex:none;min-height:42px;padding:6px 12px;border-radius:7px;width:100%}
@@ -144,10 +143,8 @@ a.line:hover{background:var(--wash)}
 .desk{display:block;height:auto;min-height:100dvh;padding-bottom:58px}
 .rail{position:static;padding:14px;flex-direction:row;align-items:center;gap:10px;background:var(--rail)}
 .rail .logo{margin:0;height:26px;flex:none}
-/* Only the plus sign fits here. The words are still there for a screen reader. */
-.rail .button.main{margin:0 0 0 auto;padding:0;width:40px;min-height:36px;gap:0;font-size:0}
 .places,.self .grow,.self>svg{display:none}
-.self{border:0;padding:0}
+.self{border:0;padding:0;margin-left:auto}
 .panel{border:0;padding:16px 14px}
 .changes{overflow:visible}
 .at-list .page,.at-page .panel{display:none}

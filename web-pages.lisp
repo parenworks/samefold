@@ -386,7 +386,6 @@ the rest of the page changes."
       (html
         (:nav :class "rail" :aria-label "Folders and devices"
           (:img :class "logo" :src "/logo.svg" :alt "Samefold")
-          (way "Add a folder" "/add-folder" :class "button main" :icon "plus")
           (:div :class "places" :data-scroll "places"
             (place "Home" "home" (eq kind :home) "/" :id "home")
             (place "Needs you" "both" (eq kind :needs) "/needs" :count (and (plusp (needed)) (princ-to-string (needed))))
