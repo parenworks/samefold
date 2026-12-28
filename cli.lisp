@@ -151,6 +151,7 @@
   samefold web on | off            turn it on, for this computer only. Asks for a password
   samefold web tailscale           the same, for your Tailscale network too
   samefold web password            choose a new one, and log every browser out
+  samefold tell-me on | off        a desktop notice when something needs you
   samefold pause | resume
 
 ADDRESS is HOST or HOST:PORT.")
@@ -178,6 +179,9 @@ ADDRESS is HOST or HOST:PORT.")
                          (loop for line across (gethash "lines" rules) do (say "  ~A" line))
                          (say "Left out here now: ~D" (gethash "count" rules))
                          (loop repeat 20 for left across (gethash "left" rules) do (say "    ~A" (gethash "name" left)))))
+                      ((is "tell-me" 1)
+                       (unless (member first '("on" "off") :test #'string=) (fail "Use tell-me on or tell-me off."))
+                       (ask "do" "tell-me" "on" (string= first "on")) (say "Notices are ~A." first))
                       ((is "web" 0) (web first))
                       ((is "name" 1) (ask "do" "rename" "name" first) (say "This device is now ~A." first))
                       ((is "pause" 0) (ask "do" "pause" "on" t) (say "Paused."))

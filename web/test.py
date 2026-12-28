@@ -37,6 +37,7 @@ class Service:
         self.env = dict(os.environ, SAMEFOLD_HOME=str(self.home))
         self.start()
         self.ask("rename", name=name)
+        self.ask("tell-me", on=False)  # Not on the desktop of whoever runs this.
 
     def start(self):
         self.process = subprocess.Popen([PROGRAM, "service", str(self.port)], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -153,7 +154,12 @@ def browse(a, b, files, copy):
     with sync_playwright() as play:
         browser = play.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome-stable"))
         context = browser.new_context(viewport={"width": 1360, "height": 850}, color_scheme="dark")
+        context.grant_permissions(["notifications"], origin=f"http://localhost:{a.port + 1}")
         page = context.new_page()
+        # Headless pages always have the focus and show nothing, so keep what would be shown.
+        page.add_init_script("""window.shown = []; document.hasFocus = () => false
+            window.Notification = class { static permission = "granted"; static requestPermission = async () => "granted"
+                constructor(title, more) { shown.push([title, more.body]); window.notice = this } close() {} }""")
         faults = []
         page.on("pageerror", lambda error: faults.append(str(error)))
         page.on("console", lambda message: faults.append(message.text) if message.type == "error" and "401" not in message.text else None)
@@ -221,6 +227,16 @@ def browse(a, b, files, copy):
         check(not (copy / "left~").exists(), "clutter is left out")
         content(a, files)
 
+        click("Settings")
+        see("Tell me in this browser")
+        picture("settings")
+        page.get_by_role("switch", name="Tell me in this browser").click()
+        expect(page.get_by_role("switch", name="Tell me in this browser")).to_be_checked()
+        page.locator("#own").fill("Desk")
+        click("Done")
+        until("the name", lambda: a.ask("state")["device"]["name"] == "Desk")
+        a.ask("rename", name="Laptop")
+
         a.ask("pause", on=True)
         click("Home")
         see("Nothing is moving for now.")
@@ -230,7 +246,10 @@ def browse(a, b, files, copy):
         click("Resume")
         see("plan.org was changed on two devices")
         picture("home")
-        click("Compare")
+        until("a notice", lambda: page.evaluate("shown.length") == 1)
+        check(page.evaluate("shown[0][0]") == "plan.org was changed on two devices", "a notice")
+        expect(page).to_have_title("(1) Samefold")
+        page.evaluate("notice.onclick()")
         see("Which version do you want?")
         see("Water the <b>figs</b>")
         expect(page.locator(".version .changed")).to_have_count(2)

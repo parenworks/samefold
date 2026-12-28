@@ -65,6 +65,13 @@ encrypted. A phone on your Tailscale network can use it too.
 
 The commands in =samefold help= do most of the same things without a page.
 
+* Notices
+
+Samefold tells you on your desktop when a share request, a file with two versions or a
+large deletion is waiting. It needs =notify-send= and a desktop that shows notices. The
+web page can do the same while it is open, once you allow it in Settings. To turn the
+desktop ones off, use Settings or =samefold tell-me off=.
+
 * What to know
 
 - It listens on TCP port 21520, and only answers calls from home and private networks,

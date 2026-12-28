@@ -106,6 +106,9 @@ answer does not have to wait until both are there.")
    (watchers :initform 0 :accessor watchers :documentation "Web pages that are open.")
    (latest :initform nil :accessor latest :documentation "The last state that was sent, as text.")
    (web :initform nil :accessor web)
+   (tells :initform t :accessor tells :documentation "True to tell the person here when something needs them.")
+   (told :initform :unread :accessor told :documentation "Keys of what they have been told.")
+   (last-needs :initform '() :accessor last-needs)
    (changed :initform t :accessor changed-p)
    (running :initform t :accessor running-p)
    (lock :initform (sb-thread:make-mutex :name "service") :reader lock)
@@ -171,7 +174,7 @@ answer does not have to wait until both are there.")
     (let* ((path (sb-ext:native-namestring (settings-file service))) (new (concatenate 'string path ".new"))
            (text (json:stringify
                   (object "name" (own-name service) "kind" (own-kind service) "port" (port service)
-                          "web" (web-to-save (web service))
+                          "web" (web-to-save (web service)) "tell" (and (tells service) t)
                           "paused" (and (paused service) t) "declined" (items (declined service))
                           "offers" (items (loop for (device folder name) in (offers service)
                                                 collect (object "device" device "folder" folder "name" name)))
@@ -198,6 +201,7 @@ answer does not have to wait until both are there.")
               (own-kind service) (plain-kind (get-text settings "kind"))
               (port service) (let ((port (gethash "port" settings))) (if (typep port '(integer 1 65535)) port *port*))
               (paused service) (eq t (gethash "paused" settings))
+              (tells service) (nth-value 0 (gethash "tell" settings t))
               (web service) (uiop:symbol-call :samefold/web :load-web service (gethash "web" settings))
               (declined service) (get-items settings "declined")
               (offers service) (loop for offer in (get-items settings "offers")
@@ -651,7 +655,7 @@ Tailscale's. Samefold does not answer calls from the open internet."
                     (note-change service))))))
 
 (defun keep-house (service)
-  (loop with cleared = 0
+  (loop with cleared = 0 with turns = 0
         while (running-p service)
         do (handler-case
                (progn
@@ -661,6 +665,7 @@ Tailscale's. Samefold does not answer calls from the open internet."
                      (setf (scanned folder) (unix-time))
                      (look-through service folder)))
                  (save-events service)
+                 (when (zerop (mod (incf turns) 3)) (uiop:symbol-call :samefold/control :tell-person service))
                  (when (> (unix-time) (+ cleared 86400))
                    (setf cleared (unix-time))
                    (dolist (folder (locked (service) (copy-list (folders service))))

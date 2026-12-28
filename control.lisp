@@ -57,7 +57,8 @@
       (object
        "device" (object "id" (own-id service) "name" (own-name service) "kind" (own-kind service) "port" (port service))
        "home" (sb-ext:native-namestring (user-homedir-pathname))
-       "paused" (and (paused service) t)
+       "paused" (and (paused service) t) "tell" (and (tells service) t)
+       "needs" (items (needs service summaries))
        "folders" (items (loop for (folder nil files bytes) in summaries
                               collect (object "id" (shared-id folder) "name" (shared-name folder) "path" (shared-path folder)
                                               "files" files "bytes" bytes "devices" (items (members folder))

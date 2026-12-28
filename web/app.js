@@ -7,6 +7,8 @@
 // as text. Nothing is ever read as HTML.
 
 const glyphs = {
+    bell: "M6 17V11A6 6 0 0 1 18 11V17L20 19H4Z M10 22H14 M12 3V5",
+    gear: "M19 8A3 3 0 1 1 13 8A3 3 0 1 1 19 8 M3 8H13 M19 8H21 M11 16A3 3 0 1 1 5 16A3 3 0 1 1 11 16 M3 16H5 M11 16H21",
     left: "M15 6L9 12L15 18",
     leave: "M10 4H4V20H10 M15 8L19 12L15 16 M19 12H9",
     home: "M4 11L12 4L20 11V20H14V14H10V20H4Z",
@@ -88,7 +90,7 @@ async function ask(what, fields) {
     delete reply.id
     return reply
 }
-function forget() { key = null; store.set("samefold-key", null); stream?.abort(); state = null; pictures.clear(); sheet.close(); draw() }
+function forget() { key = null; store.set("samefold-key", null); stream?.abort(); state = null; told = null; document.title = "Samefold"; pictures.clear(); sheet.close(); draw() }
 
 async function follow() {
     let wait = 500
@@ -131,6 +133,7 @@ function take(now) {
     if (view.page === "device" && !device(view.id)) go("home")
     draw()
     sheet.refresh()
+    tell()
     if (first && !state.folders.length && !state.devices.length) welcome()
 }
 
@@ -286,7 +289,7 @@ function desk() {
                 state.devices.map(d => place(d.name, d.kind, view.page === "device" && view.id === d.id, () => go("device", d.id), h("span", {class: "dot" + (d.on ? " on" : ""), role: "img", "aria-label": d.on ? "connected" : "not connected"}))),
                 place("Add a device", "plus", false, addDevice)),
             h("div", {class: "row self"}, glyph(state.device.kind), h("span", {class: "grow cut quiet"}, state.device.name),
-                iconButton("edit", "Rename this device", () => rename(null)), iconButton(dark() ? "today" : "moon", dark() ? "Use light colours" : "Use dark colours", () => { store.set("samefold-look", dark() ? "light" : "dark"); setLook(); draw() }),
+                iconButton("gear", "Settings", settings), iconButton(dark() ? "today" : "moon", dark() ? "Use light colours" : "Use dark colours", () => { store.set("samefold-look", dark() ? "light" : "dark"); setLook(); draw() }),
                 iconButton("leave", "Log out", async () => { try { await send("/log-out", {}) } catch {} forget() }))),
         h("section", {class: "panel", "aria-label": "Changes"},
             h("p", {class: "name-of cut"}, view.filter === "needs" ? "Needs you" : view.filter === "removed" ? "Removed files" : inside ? folder(view.id)?.name : "Changes"),
@@ -458,9 +461,47 @@ function confirm(heading, text, yes, act) {
     sheet.open(() => [heading, h("p", {class: "muted"}, text), h("div", {class: "two"}, button("Cancel", () => sheet.close()), button(yes, () => { sheet.close(); act() }, "main"))])
 }
 function rename(which) {
-    const finish = async () => { if (await ask("rename", {name: valueOf("called"), device: which ? which.id : null})) sheet.close() }
-    sheet.open(() => ["Rename " + (which ? which.name : thisOne()), formed(finish, quiet(which ? "Only you see this name." : "New devices will see this name."), field("called", "Name", which ? which.name : state.device.name, {maxlength: 40}), h("button", {class: "button main"}, "Rename"))])
+    const finish = async () => { if (await ask("rename", {name: valueOf("called"), device: which.id})) sheet.close() }
+    sheet.open(() => ["Rename " + which.name, formed(finish, quiet("Only you see this name."), field("called", "Name", which.name, {maxlength: 40}), h("button", {class: "button main"}, "Rename"))])
 }
+function settings() {
+    const finish = async () => { const name = valueOf("own"); if (!name || name === state.device.name || await ask("rename", {name, device: null})) sheet.close() }
+    sheet.open(() => {
+        const on = store.get("samefold-tell") === "yes" && canTell() && Notification.permission === "granted"
+        return ["Settings for " + thisOne(), formed(finish, quiet("New devices will see this name."), field("own", "Name", state.device.name, {maxlength: 40}),
+            h("div", {}, toggle("bell", "Tell me on " + thisOne(), "When a share request, a file with two versions or a large deletion is waiting.", state.tell, () => ask("tell-me", {on: !state.tell})),
+                canTell() ? toggle("bell", "Tell me in this browser", Notification.permission === "denied" ? "This browser is set to refuse. Change that in its settings for this page." : "The same, for as long as this page is open.", on, async () => {
+                    if (!on && await Notification.requestPermission() !== "granted") { sheet.refresh(); return }
+                    store.set("samefold-tell", on ? null : "yes"); told = new Set(state.needs.map(need => need.key)); sheet.refresh()
+                }) : quiet("Browsers only show notices for pages on the same computer, so there are none here.")),
+            h("button", {class: "button main"}, "Done"))]
+    })
+}
+
+// ------------------------------------------------------------ telling the person
+
+const canTell = () => "Notification" in window && isSecureContext
+let told = null, gathering
+function tell() {
+    const count = needed()
+    document.title = (count ? "(" + count + ") " : "") + "Samefold"
+    // What was waiting when the page opened is on the page already.
+    if (!told) { told = new Set(state.needs.map(need => need.key)); return }
+    clearTimeout(gathering)
+    gathering = setTimeout(() => {
+        const now = state?.needs ?? [], fresh = now.filter(need => !told.has(need.key))
+        told = new Set(now.map(need => need.key))
+        if (!fresh.length || document.hasFocus() || store.get("samefold-tell") !== "yes" || !canTell() || Notification.permission !== "granted") return
+        const files = fresh.filter(need => need.kind === "versions"), one = files.length === 1 ? files[0] : null
+        const notices = fresh.filter(need => need.kind !== "versions").map(need => [need.title, need.text, () => go("home")])
+        if (files.length) notices.push(one ? [one.title, one.text, () => go("file", one.folder, one.name)] : [files.length + " files were changed on two devices", "Every version is safe. Open Samefold to choose.", () => go("needs")])
+        for (const [title, body, open] of notices) {
+            const notice = new Notification(title, {body, icon: "/icon.svg", tag: title})
+            notice.onclick = () => { focus(); open(); notice.close() }
+        }
+    }, 3000)
+}
+
 function changeAddress(which) {
     const finish = async () => { if (await ask("set-address", {device: which.id, address: valueOf("at")})) sheet.close() }
     sheet.open(() => ["Where is " + which.name + "?", formed(finish, quiet("Leave this empty to use the last address that worked" + (which.last ? ", " + which.last : "") + "."), field("at", "Name or address, such as 192.168.1.20", which.address), h("button", {class: "button main"}, "Save"))])

@@ -17,7 +17,7 @@
   :description "The background program and the command line."
   :depends-on ("samefold" "com.inuoe.jzon" "hunchentoot" (:require "sb-bsd-sockets"))
   :serial t
-  :components ((:file "service") (:file "control") (:file "web") (:file "cli")))
+  :components ((:file "service") (:file "control") (:file "notices") (:file "web") (:file "cli")))
 
 (asdf:defsystem "samefold/tests"
   :depends-on ("samefold/program" "bordeaux-threads" "fiveam")

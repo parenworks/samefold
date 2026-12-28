@@ -10,7 +10,7 @@ ApplicationWindow {
     width: 1360; height: 850
     minimumWidth: 1040; minimumHeight: 720
     visible: true
-    title: "Samefold"
+    title: needed ? "(" + needed + ") Samefold" : "Samefold"
     color: paper
 
     property int appearance: 0          // 0 follows the desktop, 1 is light, 2 is dark
@@ -49,10 +49,11 @@ ApplicationWindow {
     property var changes: []
     property var pairing: null
     property bool paused: false
+    property bool tell: true
     property bool ready: false
     property string home: ""
     readonly property var shownKeys: ({device: "own", folders: "folders", devices: "devices", offers: "offers", conflicts: "conflicts",
-                                       removed: "removed", changes: "changes", pairing: "pairing", paused: "paused", home: "home"})
+                                       removed: "removed", changes: "changes", pairing: "pairing", paused: "paused", tell: "tell", home: "home"})
     property var texts: ({})
     function take(): void {
         const state = samefold.state
@@ -300,7 +301,7 @@ ApplicationWindow {
                     Layout.topMargin: 6
                     Glyph { name: win.own.kind; ink: "#c9bdc9"; Layout.leftMargin: 8 }
                     Caption { text: win.own.name; color: "#e6dbe4"; font.pixelSize: 14; Layout.fillWidth: true; Layout.leftMargin: 4; elide: Text.ElideRight; wrapMode: Text.NoWrap }
-                    ActionButton { glyph: "edit"; ink: "#c9bdc9"; hint: "Rename this device"; onClicked: renaming.start(null) }
+                    ActionButton { glyph: "gear"; ink: "#c9bdc9"; hint: "Settings"; onClicked: settings.start() }
                     ActionButton { glyph: win.light ? "moon" : "today"; ink: "#c9bdc9"; hint: win.light ? "Use dark colours" : "Use light colours"; onClicked: win.appearance = win.light ? 2 : 1 }
                 }
             }
@@ -979,12 +980,24 @@ ApplicationWindow {
     Sheet {
         id: renaming
         property var device: null
-        heading: device ? "Rename " + device.name : "Rename " + win.thisOne
-        function start(which: var): void { device = which; called.text = which ? which.name : win.own.name; open(); called.forceActiveFocus(); called.selectAll() }
-        function finish(): void { win.ask("rename", {name: called.text, device: device ? device.id : null}, () => close()) }
-        Quiet { Layout.fillWidth: true; text: renaming.device ? "Only you see this name." : "New devices will see this name." }
+        heading: "Rename " + (device?.name ?? "")
+        function start(which: var): void { device = which; called.text = which.name; open(); called.forceActiveFocus(); called.selectAll() }
+        function finish(): void { win.ask("rename", {name: called.text, device: device.id}, () => close()) }
+        Quiet { Layout.fillWidth: true; text: "Only you see this name." }
         Field { id: called; maximumLength: 40; onAccepted: renaming.finish() }
         Primary { Layout.fillWidth: true; Layout.topMargin: 8; text: "Rename"; enabled: !!called.text.trim(); onClicked: renaming.finish() }
+    }
+
+    Sheet {
+        id: settings
+        heading: "Settings for " + win.thisOne
+        function start(): void { ownName.text = win.own.name; open() }
+        function finish(): void { if (ownName.text.trim() && ownName.text.trim() !== win.own.name) win.ask("rename", {name: ownName.text, device: null}, () => close()); else close() }
+        Quiet { text: "New devices will see this name." }
+        Field { id: ownName; maximumLength: 40; onAccepted: settings.finish() }
+        ShareRow { glyph: "bell"; label: "Tell me when something needs me"; detail: "A share request, a file with two versions, or a large deletion."; on: win.tell
+            onFlipped: win.ask("tell-me", {on: !win.tell}) }
+        Primary { Layout.fillWidth: true; Layout.topMargin: 8; text: "Done"; onClicked: settings.finish() }
     }
 
     Sheet {

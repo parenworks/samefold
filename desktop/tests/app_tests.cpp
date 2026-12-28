@@ -65,7 +65,7 @@ public:
 
 QJsonObject invented() {
     auto state = object(R"({
-      'device': {'id': 'me', 'name': 'Laptop', 'kind': 'laptop', 'port': 21520}, 'home': '/home/ada/', 'paused': false, 'pairing': null,
+      'device': {'id': 'me', 'name': 'Laptop', 'kind': 'laptop', 'port': 21520}, 'home': '/home/ada/', 'paused': false, 'tell': true, 'needs': [], 'pairing': null,
       'folders': [
         {'id': 'notes', 'name': 'Notes', 'path': '/home/ada/Notes/', 'files': 1284, 'bytes': 38200000, 'devices': ['studio', 'phone'], 'problem': '', 'looking': false, 'left': 0, 'skipped': [], 'held': []},
         {'id': 'pictures', 'name': 'Pictures', 'path': '/home/ada/Pictures/', 'files': 6902, 'bytes': 41200000000, 'devices': ['studio', 'shelf'], 'problem': '', 'looking': false, 'left': 4,
@@ -299,6 +299,26 @@ private slots:
         QCOMPARE(m_window->property("page").toString(), "folder");
     }
 
+    void settings() {
+        showInvented();
+        QCOMPARE(m_window->title(), "(1) Samefold");
+        click("Settings");
+        QTRY_VERIFY(shows("Tell me when something needs me"));
+        picture("settings");
+        click("Tell me when something needs me");
+        QTRY_COMPARE(m_fake->last("tell-me")["on"], QJsonValue(false));
+        click("Done");
+        QVERIFY(m_fake->last("rename").isEmpty());
+        click("Settings");
+        // Clicking gives the field the keys.
+        auto *field = m_window->activeFocusItem();
+        for (int i = 0; i < 20 && !(field = m_window->activeFocusItem(), field && field->inherits("QQuickTextField") && field->property("text") == "Laptop"); ++i) QTest::keyClick(m_window, Qt::Key_Tab);
+        QTest::keyClick(m_window, Qt::Key_A, Qt::ControlModifier);
+        for (auto key : QStringLiteral("Desk")) QTest::keyClick(m_window, key.toLatin1());
+        QTest::keyClick(m_window, Qt::Key_Return);
+        QTRY_COMPARE(m_fake->last("rename")["name"].toString(), "Desk");
+    }
+
     void lookingAtADevice() {
         showInvented();
         click("Studio, connected");
@@ -434,7 +454,7 @@ private slots:
         write("files/plan.org", "one\ntwo\n");
         const auto port = QString::number(33000 + QCoreApplication::applicationPid() % 9000);
         const auto settings = [&](const QString &name, int number) {
-            write(name + "/settings.json", QString("{\"name\":\"%1\",\"kind\":\"laptop\",\"port\":%2,\"paused\":false,\"declined\":[],\"folders\":[],\"devices\":[]}").arg(name).arg(number).toUtf8());
+            write(name + "/settings.json", QString("{\"name\":\"%1\",\"kind\":\"laptop\",\"port\":%2,\"paused\":false,\"tell\":false,\"declined\":[],\"folders\":[],\"devices\":[]}").arg(name).arg(number).toUtf8());
         };
         settings("here", port.toInt() + 1);
         QProcess there;
@@ -448,7 +468,7 @@ private slots:
             while (run.state() != QProcess::NotRunning) QTest::qWait(50);
             return QString::fromUtf8(run.readAllStandardOutput() + run.readAllStandardError());
         };
-        command({"name", "Other"});
+        command({"name", "Other"}); command({"tell-me", "off"});
         QTRY_VERIFY(shows("Welcome to Samefold"));
         click("Join a device");
         QProcess add; add.setProcessEnvironment(environment); add.start(PROGRAM, {"add", "127.0.0.1:" + QString::number(port.toInt() + 1)}); add.write("y\n");
