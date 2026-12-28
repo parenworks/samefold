@@ -30,6 +30,8 @@ trial/samefold-trial watch   # keeps them the same until you press Ctrl-C
 Put files in either folder. =trial/samefold-trial sync= does it once. Replaced and
 deleted files are kept in =.samefold/kept= inside each folder.
 
+[[file:desktop/share/home.webp]]
+
 * Use it on two computers
 
 Each computer needs SBCL, Quicklisp and OpenSSL 3 or later. The desktop app also needs
