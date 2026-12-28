@@ -7,6 +7,7 @@
 // as text. Nothing is ever read as HTML.
 
 const glyphs = {
+    left: "M15 6L9 12L15 18",
     leave: "M10 4H4V20H10 M15 8L19 12L15 16 M19 12H9",
     home: "M4 11L12 4L20 11V20H14V14H10V20H4Z",
     both: "M8 3H20V16H8Z M4 8V21H16",
@@ -224,7 +225,7 @@ function when(time, short) {
         : at.toLocaleDateString("en-GB", {day: "numeric", month: "long", ...(at.getFullYear() !== now.getFullYear() && {year: "numeric"})})
 }
 const away = d => d.seen ? "Last here " + lower(when(d.seen)) : "Not connected yet"
-const sharedText = (d, f) => !f.devices.includes(d.id) ? "Not shared" : !d.on ? "Will catch up when it comes back"
+const sharedText = (d, f) => !f.devices.includes(d.id) ? "Not shared" : !d.on ? (d.has.includes(f.id) ? "Will catch up when it comes back" : "Will be asked when it comes back")
     : !d.has.includes(f.id) ? (d.met ? "Waiting for " + d.name + " to accept it" : "Comparing") : d.waiting ? "Bringing in changes" : "Has the same files"
 
 const kinds = {received: ["received", "Received from"], "changed-here": ["sent", "Changed on"], "deleted-here": ["removed", "Removed on"], deleted: ["removed", "Removed on"]}
@@ -273,13 +274,14 @@ function desk() {
     return h("div", {class: "desk " + (listing ? "at-list" : "at-page")},
         h("nav", {class: "rail", "aria-label": "Folders and devices"},
             h("img", {class: "logo", src: "/logo.svg", alt: "Samefold"}),
-            button("Share a folder", () => choosePlace(null), "main", "plus"),
+            button("Add a folder", () => choosePlace(null), "main", "plus"),
             h("div", {class: "places"},
                 place("Home", "home", view.page === "home" && view.filter === "all", () => go("home")),
                 place("Needs you", "both", view.page === "home" && view.filter === "needs", () => go("needs"), needed() ? count(needed()) : null),
                 place("Removed files", "restore", view.page === "home" && view.filter === "removed", () => go("removed")),
-                state.folders.length ? h("h2", {}, "Folders") : null,
+                h("h2", {}, "Folders"),
                 state.folders.map(f => place(f.name, "folder", inside && view.id === f.id, () => go("folder", f.id), f.problem || f.held.length ? count("!") : null)),
+                place("Add a folder", "plus", false, () => choosePlace(null)),
                 h("h2", {}, "Devices"),
                 state.devices.map(d => place(d.name, d.kind, view.page === "device" && view.id === d.id, () => go("device", d.id), h("span", {class: "dot" + (d.on ? " on" : ""), role: "img", "aria-label": d.on ? "connected" : "not connected"}))),
                 place("Add a device", "plus", false, addDevice)),
@@ -325,7 +327,7 @@ const pages = {
         const text = paused ? "Changes wait here until you resume." : !folders.length ? "Choose one to share, or take one that another device offers." : !devices.length ? "Your files stay on this device until you do."
             : !on ? "You can keep working. Changes will cross when a device comes back." : absent.length ? absent.map(d => d.name).join(" and ") + " will catch up when " + (absent.length > 1 ? "they come back." : "it comes back.") : "All your devices are connected."
         return [kicker(paused ? "Paused" : "Your files", paused ? "gold" : ""), h("h1", {}, title), h("p", {class: "lead"}, text), h("div", {},
-            offers.map(o => attention("folder", capital(deviceName(o.device)) + " would like to share " + o.name, o.have ? "You already have this folder from another device." : "Choose where to keep it on " + thisOne() + ".",
+            offers.map(o => attention("folder", capital(deviceName(o.device)) + " would like to share " + o.name, o.have ? "You already have this folder from another device." : "Choose where to keep it on " + thisOne() + "." + (device(o.device)?.on ? "" : " The files will come when " + deviceName(o.device) + " is back."),
                 button("No thanks", () => ask("decline", {folder: o.folder})), o.have ? button("Share it", () => ask("accept", {folder: o.folder, device: o.device, path: null}), "warn") : button("Choose a place", () => choosePlace(o), "warn"))),
             folders.map(folderAttention),
             conflicts.slice(0, 3).map(c => attention("both", brief(c.name) + " was changed on two devices", "Both versions are safe. Choose one when you're ready, or leave them.", button("Compare", () => go("file", c.folder, c.name), "warn"))),
@@ -334,11 +336,11 @@ const pages = {
                 devices.map(d => h("button", {type: "button", class: "card tile", onclick: () => go("device", d.id)}, h("span", {class: "top " + (d.on ? "good" : "muted")}, glyph(d.kind, "big"), h("span", {class: "dot" + (d.on ? " on" : "")})),
                     h("span", {class: "strong cut"}, d.name), h("span", {class: "quiet cut"}, d.on ? d.way : d.seen ? "Away since " + lower(when(d.seen, true)) : "Not connected yet"))),
                 h("button", {type: "button", class: "card tile add", onclick: addDevice}, glyph("plus", "big"), "Add a device")),
-            folders.length ? [h("h2", {}, "Folders"), h("div", {}, folders.map(f => {
+            h("h2", {}, "Folders"), h("div", {}, folders.map(f => {
                 const sharers = devices.filter(d => f.devices.includes(d.id))
                 return h("button", {type: "button", class: "line", onclick: () => go("folder", f.id)}, glyph("folder"), h("span", {class: "grow"}, h("span", {class: "strong"}, f.name), quiet(f.looking ? "Looking through it" : many(f.files, "file", "files") + ", " + size(f.bytes))),
                     sharers.length ? sharers.map(d => h("span", {class: d.on ? "good" : "muted", title: d.name}, glyph(d.kind))) : quiet("Only here"), glyph("right"))
-            }))] : null]
+            }), h("button", {type: "button", class: "line coral", onclick: () => choosePlace(null)}, glyph("plus"), h("span", {class: "strong"}, "Add a folder")))]
     },
     list() { return pages.home() },
     folder() {
@@ -473,18 +475,28 @@ function chooseLeaving(d) {
 // A browser cannot choose a folder on the computer that Samefold runs on, so show them here.
 function choosePlace(offer) {
     let here = null
-    const visit = async path => { const reply = await ask("places", {path}); if (reply) { here = reply; if (!offer) document.getElementById("place").value = tilde(reply.path).replace(/(.)\/$/, "$1"); sheet.refresh() } }
+    const plainName = offer?.name.replace(/\//g, "_")
+    const visit = async path => { const reply = await ask("places", {path}); if (reply) { here = reply; document.getElementById("place").value = offer ? tilde(reply.path) + plainName : tilde(reply.path).replace(/(.)\/$/, "$1"); sheet.refresh() } }
     const finish = async () => {
         const path = valueOf("place"), reply = offer ? await ask("accept", {folder: offer.folder, device: offer.device, path}) : await ask("share", {path})
-        if (reply) { sheet.close(); go("folder", offer ? offer.folder : reply.folder) }
+        if (!reply) return
+        sheet.close(); go("folder", reply.folder)
+        if (!offer && state.devices.length) chooseDevices(reply.folder)
     }
-    sheet.open(() => [offer ? "Where should " + offer.name + " go?" : "Share a folder", formed(finish,
-        quiet(offer ? "A new folder is made if there isn't one. If it already holds files, both sets are brought together and nothing is replaced." : "Pick a folder on " + thisOne() + ", or type its path."),
-        field("place", "Folder", offer ? "~/" + offer.name.replace(/\//g, "_") : "~/"),
-        !offer && here ? h("div", {class: "scroll"}, here.up && here.path !== state.home ? h("button", {type: "button", class: "pick", onclick: () => visit(here.up)}, glyph("restore"), "Back up") : null,
+    sheet.open(() => [offer ? "Where should " + offer.name + " go?" : "Add a folder", formed(finish,
+        quiet(offer ? "Pick where to put it on " + thisOne() + ". A new folder is made if there isn't one. If it already holds files, both sets are brought together and nothing is replaced." : "Pick a folder on " + thisOne() + ", or type its path."),
+        field("place", "Folder", offer ? "~/" + plainName : "~/"),
+        here ? h("div", {class: "scroll"}, here.up ? h("button", {type: "button", class: "pick", onclick: () => visit(here.up)}, glyph("left"), "Up one folder") : null,
             here.folders.map(name => h("button", {type: "button", class: "pick", onclick: () => visit(here.path + name)}, glyph("folder"), h("span", {class: "grow cut"}, name), glyph("right"))), here.folders.length ? null : quiet("There are no folders in this one.")) : null,
         h("button", {class: "button main"}, offer ? "Keep it here" : "Share it"))])
-    if (!offer) visit("~/")
+    visit("~/")
+}
+function chooseDevices(id) {
+    sheet.open(() => {
+        const f = folder(id)
+        return ["Who should have " + (f?.name ?? "it") + "?", quiet("Each device is asked where to keep it. One that is off now is asked when it comes back."),
+            h("div", {}, f ? state.devices.map(d => toggle(d.kind, d.name, sharedText(d, f), f.devices.includes(d.id), () => give(d.id, id, !f.devices.includes(d.id)))) : null), button("Done", () => sheet.close(), "main")]
+    })
 }
 
 function addDevice() {

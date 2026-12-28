@@ -74,7 +74,7 @@ QJsonObject invented() {
       'devices': [
         {'id': 'studio', 'name': 'Studio', 'kind': 'desktop', 'address': '', 'last': '192.168.1.24:21520', 'on': true, 'met': true, 'seen': 0, 'way': 'Local network', 'host': '192.168.1.24', 'rate': 41000000, 'waiting': 0, 'trouble': '', 'has': ['notes', 'pictures']},
         {'id': 'shelf', 'name': 'Shelf server', 'kind': 'server', 'address': 'shelf', 'last': '100.90.1.2:21520', 'on': true, 'met': true, 'seen': 0, 'way': 'Tailscale', 'host': '100.90.1.2', 'rate': 0, 'waiting': 0, 'trouble': '', 'has': ['pictures']},
-        {'id': 'phone', 'name': 'Phone', 'kind': 'phone', 'address': '', 'last': '192.168.1.52:21520', 'on': false, 'met': false, 'seen': 1798200000, 'way': '', 'host': '', 'rate': 0, 'waiting': 0, 'trouble': 'No answer from 192.168.1.52 port 21520.', 'has': []}],
+        {'id': 'phone', 'name': 'Phone', 'kind': 'phone', 'address': '', 'last': '192.168.1.52:21520', 'on': false, 'met': false, 'seen': 1798200000, 'way': '', 'host': '', 'rate': 0, 'waiting': 0, 'trouble': 'No answer from 192.168.1.52 port 21520.', 'has': ['notes']}],
       'offers': [], 'conflicts': [{'folder': 'notes', 'name': 'Garden plan.org', 'copies': 1}],
       'removed': [{'folder': 'projects', 'name': 'Old estimate.txt', 'by': 'studio', 'time': 1798440000}, {'folder': 'pictures', 'name': 'Blurred harbour.jpg', 'by': 'me', 'time': 1798200000}],
       'changes': [
@@ -276,6 +276,27 @@ private slots:
         QTRY_COMPARE(m_fake->last("leave-out")["add"].toArray(), QJsonArray{"/Survey/"});
         QCOMPARE(m_fake->last("leave-out")["folder"].toString(), "projects");
         QTRY_COMPARE(m_window->property("page").toString(), "rules");
+    }
+
+    void addingAFolder() {
+        auto state = invented();
+        state["offers"] = QJsonArray{object("{'device': 'phone', 'folder': 'films', 'name': 'Films', 'have': false}")};
+        showInvented(state);
+        QVERIFY(shows("The files will come when Phone is back."));
+        QVERIFY(find(top(), "Add a folder"));
+        // The desktop's own chooser cannot be opened in a test, so start from its answer.
+        QMetaObject::invokeMethod(m_window, "added", Q_ARG(QString, QString("projects")));
+        QTRY_VERIFY(shows("Who should have Projects?"));
+        QVERIFY(shows("Waiting for Studio to accept it"));
+        picture("who");
+        click("Phone");
+        QTRY_COMPARE(m_fake->last("give")["device"].toString(), "phone");
+        auto folders = state["folders"].toArray(); auto projects = folders[2].toObject(); projects["devices"] = QJsonArray{"studio", "phone"}; folders[2] = projects; state["folders"] = folders;
+        m_fake->state = state; m_fake->send();
+        QTRY_VERIFY(shows("Will be asked when it comes back"));
+        click("Done");
+        QTRY_VERIFY(!shows("Who should have"));
+        QCOMPARE(m_window->property("page").toString(), "folder");
     }
 
     void lookingAtADevice() {

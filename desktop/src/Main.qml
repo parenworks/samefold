@@ -174,9 +174,10 @@ ApplicationWindow {
     function share(): void {
         samefold.chooseFolder("Choose a folder to share", path => {
             if (path === undefined) typing.start("", "")
-            else if (path) ask("share", {path: path}, reply => go("folder", reply.folder))
+            else if (path) ask("share", {path: path}, reply => added(reply.folder))
         })
     }
+    function added(folder: string): void { go("folder", folder); if (devices.length) giving.start(folder) }
     function openPath(path: string): void { if (!samefold.open(path)) note.say("Samefold doesn't open programs or links. Use \"Show in folder\".") }
 
     Shortcut { sequences: ["Ctrl+Q", "Ctrl+W"]; onActivated: win.close() }
@@ -266,7 +267,7 @@ ApplicationWindow {
                 anchors { fill: parent; margins: 14 }
                 spacing: 3
                 Image { source: "logo.svg"; sourceSize.height: 30; Layout.topMargin: 10; Layout.leftMargin: 6; Layout.bottomMargin: 16 }
-                Primary { Layout.fillWidth: true; text: "Share a folder"; glyph: "plus"; fill: "#ff8f73"; ink: "#1b141f"; onClicked: win.share() }
+                Primary { Layout.fillWidth: true; text: "Add a folder"; glyph: "plus"; fill: "#ff8f73"; ink: "#1b141f"; onClicked: win.share() }
                 ScrollView {
                     id: places
                     Layout.fillWidth: true; Layout.fillHeight: true; Layout.topMargin: 12
@@ -279,11 +280,12 @@ ApplicationWindow {
                             onClicked: { win.go("home", ""); win.filter = "conflict" } }
                         RailItem { text: "Removed files"; glyph: "restore"; current: win.page === "home" && win.filter === "removed"
                             onClicked: { win.go("home", ""); win.filter = "removed" } }
-                        RailHeading { text: "Folders"; visible: win.folders.length }
+                        RailHeading { text: "Folders" }
                         Repeater { model: win.folders
                             RailItem { required property var modelData; text: modelData.name; glyph: "folder"; current: (win.page === "folder" || win.page === "rules") && win.subject === modelData.id
                                 count: modelData.problem || modelData.held.length ? "!" : ""; countTone: "#ffc383"
                                 onClicked: win.go("folder", modelData.id) } }
+                        RailItem { text: "Add a folder"; glyph: "plus"; onClicked: win.share() }
                         RailHeading { text: "Devices" }
                         Repeater { model: win.devices
                             RailItem { required property var modelData; text: modelData.name; glyph: modelData.kind; dot: modelData.on ? 1 : 0
@@ -521,6 +523,7 @@ ApplicationWindow {
                 Attention { required property var modelData
                     glyph: "folder"; heading: win.capital(win.deviceName(modelData.device)) + " would like to share " + modelData.name
                     text: modelData.have ? "You already have this folder from another device." : "Choose where to keep it on " + win.thisOne + "."
+                        + (win.devices.some(d => d.id === modelData.device && !d.on) ? " The files will come when " + win.deviceName(modelData.device) + " is back." : "")
                     no: "No thanks"; yes: modelData.have ? "Share it" : "Choose a place"
                     onRefused: win.ask("decline", {folder: modelData.folder})
                     onAccepted: modelData.have ? win.ask("accept", {folder: modelData.folder, device: modelData.device, path: null}) : typing.start(modelData.name, modelData) } }
@@ -545,7 +548,7 @@ ApplicationWindow {
                         Caption { text: "Add a device"; color: win.coral } } }
                 }
             }
-            Heading { text: "Folders"; visible: win.folders.length; Layout.topMargin: 36; Layout.bottomMargin: 6 }
+            Heading { text: "Folders"; Layout.topMargin: 36; Layout.bottomMargin: 6 }
             Repeater {
                 model: win.folders
                 AbstractButton {
@@ -568,7 +571,16 @@ ApplicationWindow {
                     }
                 }
             }
+            AddLine { text: "Add a folder"; onClicked: win.share() }
         }
+    }
+
+    component AddLine: AbstractButton {
+        id: adder
+        Layout.fillWidth: true; implicitHeight: 54; hoverEnabled: true
+        Accessible.name: text
+        background: Rectangle { color: adder.hovered || adder.visualFocus ? Qt.alpha(win.coral, 0.08) : "transparent" }
+        contentItem: RowLayout { spacing: 14; Glyph { name: "plus"; ink: win.coral; size: 22; Layout.leftMargin: 4 } Caption { text: adder.text; color: win.coral; weight: 600; Layout.fillWidth: true } }
     }
 
     component Fact: ColumnLayout {
@@ -598,7 +610,8 @@ ApplicationWindow {
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }
     }
     function sharedText(device: var, folder: var): string {
-        return !folder.devices.includes(device.id) ? "Not shared" : !device.on ? "Will catch up when it comes back"
+        return !folder.devices.includes(device.id) ? "Not shared"
+            : !device.on ? (device.has.includes(folder.id) ? "Will catch up when it comes back" : "Will be asked when it comes back")
             : !device.has.includes(folder.id) ? (device.met ? "Waiting for " + device.name + " to accept it" : "Comparing") : device.waiting ? "Bringing in changes" : "Has the same files"
     }
     function give(device: string, folder: string, on: bool): void { ask("give", {device: device, folder: folder, on: on}) }
@@ -935,17 +948,32 @@ ApplicationWindow {
     Sheet {
         id: typing
         property var offer: null
-        heading: offer ? "Where should " + offer.name + " go?" : "Share a folder"
+        heading: offer ? "Where should " + offer.name + " go?" : "Add a folder"
         function start(name: string, from: var): void { offer = from || null; place.text = name ? "~/" + name.replace(/\//g, "_") : "~/"; open(); place.forceActiveFocus() }
         function finish(): void {
             if (offer) win.ask("accept", {folder: offer.folder, device: offer.device, path: place.text}, () => { const id = offer.folder; close(); win.go("folder", id) })
-            else win.ask("share", {path: place.text}, reply => { close(); win.go("folder", reply.folder) })
+            else win.ask("share", {path: place.text}, reply => { close(); win.added(reply.folder) })
         }
         Quiet { Layout.fillWidth: true; text: typing.offer ? "A new folder is made if there isn't one. If it already holds files, both sets are brought together and nothing is replaced." : "Type the folder's full path." }
         RowLayout { spacing: 10
             Field { id: place; onAccepted: typing.finish() }
             Outline { visible: !!typing.offer; text: "Browse"; onClicked: samefold.chooseFolder("Choose a place for " + typing.offer.name, path => { if (path) place.text = win.tilde(path + "/").replace(/\/$/, "") }) } }
         Primary { Layout.fillWidth: true; Layout.topMargin: 8; text: typing.offer ? "Keep it here" : "Share it"; onClicked: typing.finish() }
+    }
+
+    Sheet {
+        id: giving
+        property string id
+        readonly property var folder: win.folders.find(f => f.id === id) ?? null
+        heading: "Who should have " + (folder?.name ?? "it") + "?"
+        function start(folder: string): void { id = folder; open() }
+        Quiet { Layout.fillWidth: true; text: "Each device is asked where to keep it. One that is off now is asked when it comes back." }
+        ColumnLayout { spacing: 0
+            Repeater { model: giving.opened || giving.visible ? win.devices : []
+                ShareRow { required property var modelData; glyph: modelData.kind; label: modelData.name; on: giving.folder?.devices.includes(modelData.id) ?? false
+                    detail: giving.folder ? win.sharedText(modelData, giving.folder) : ""
+                    onFlipped: win.give(modelData.id, giving.id, !on) } } }
+        Primary { Layout.fillWidth: true; Layout.topMargin: 10; text: "Done"; onClicked: giving.close() }
     }
 
     Sheet {
@@ -1025,7 +1053,7 @@ ApplicationWindow {
     Sheet {
         id: help
         heading: "Keyboard shortcuts"
-        Repeater { model: [["Share a folder", "Ctrl+N"], ["Add a device", "Ctrl+D"], ["Find a file", "Ctrl+F"], ["Pause or resume", "Ctrl+P"], ["Back to Home", "Esc"], ["Close the window", "Ctrl+W"]]
+        Repeater { model: [["Add a folder", "Ctrl+N"], ["Add a device", "Ctrl+D"], ["Find a file", "Ctrl+F"], ["Pause or resume", "Ctrl+P"], ["Back to Home", "Esc"], ["Close the window", "Ctrl+W"]]
             RowLayout { id: key; required property var modelData; Caption { Layout.fillWidth: true; text: key.modelData[0] } Caption { text: key.modelData[1]; color: win.muted; font.family: win.mono; font.pixelSize: 14 } } }
         Quiet { Layout.fillWidth: true; Layout.topMargin: 8; text: "Samefold keeps working in the background after you close this window." }
     }

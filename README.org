@@ -43,8 +43,10 @@ bin/install               # the background program and command line only
 #+end_src
 
 Open Samefold on both and choose "Add a device" on both. On one of them, pick the other
-or type its address. Check that both show the same six digits. Then share a folder and
-choose who gets it. The other device is asked where to keep it.
+or type its address. Check that both show the same six digits. Then add a folder and
+choose who gets it. The other device is asked where to keep it. The two need not be on at
+the same time: a device that is off is asked when it comes back, and can answer while the
+first one is off.
 
 * The web page
 

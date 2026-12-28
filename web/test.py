@@ -193,13 +193,25 @@ def browse(a, b, files, copy):
         click("Done")
         see("Connected now")
 
-        page.locator(".rail").get_by_role("button", name="Share a folder").click()
+        page.locator(".rail").get_by_role("button", name="Add a folder").first.click()
         see("Pick a folder on")
-        page.locator("#place").fill(str(files))
-        page.keyboard.press("Enter")
-        see("What crosses")
-        page.get_by_role("switch", name="Other").click()
+        # Walk there through the folders, as a person would.
+        page.locator("#place").wait_for()
+        for part in ["Up one folder"] * len(Path.home().relative_to("/").parts):
+            page.locator("dialog .pick", has_text=part).first.click()
+            page.wait_for_timeout(200)
+        for part in files.relative_to("/").parts:
+            page.locator("dialog .pick").get_by_text(part, exact=True).click()
+            page.wait_for_timeout(200)
+        expect(page.locator("#place")).to_have_value(str(files))
+        picture("add-folder")
+        page.locator("dialog").get_by_role("button", name="Share it").click()
+        see("Who should have Files?")
+        page.locator("dialog").get_by_role("switch", name="Other").click()
         see("Waiting for Other to accept it")
+        picture("who")
+        click("Done")
+        see("What crosses")
         until("an offer", lambda: b.ask("state")["offers"])
         offer = b.ask("state")["offers"][0]
         b.ask("accept", folder=offer["folder"], device=offer["device"], path=str(copy))
