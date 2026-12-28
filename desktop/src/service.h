@@ -17,6 +17,7 @@ class Service : public QObject {
     Q_PROPERTY(QVariantMap state READ state NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY connectedChanged)
+    Q_PROPERTY(bool stopped READ stopped NOTIFY connectedChanged)
 
 public:
     // Tests pass their own socket and program. An empty program is never started.
@@ -29,6 +30,9 @@ public:
     QVariantMap state() const { return m_state; }
     bool connected() const { return m_connected; }
     QString problem() const { return m_problem; }
+    // It was running, and is not any more.
+    bool stopped() const { return m_seen && !m_connected && !m_program.isEmpty(); }
+    Q_INVOKABLE void start();
 
     // The answer is given the reply. It has "error" if the request failed.
     Q_INVOKABLE void ask(const QString &what, const QVariantMap &fields = {}, const QJSValue &answer = {});
@@ -60,5 +64,5 @@ private:
     QHash<int, QJSValue> m_waiting;
     QJSValue m_chosen;
     int m_next = 0, m_tries = 0;
-    bool m_connected = false, m_started = false;
+    bool m_connected = false, m_started = false, m_seen = false;
 };

@@ -501,6 +501,26 @@ private slots:
         QVERIFY(shows("Everything is the same, except one file."));
     }
 
+    void stoppedOnPurpose() {
+        // A program that only leaves a mark each time it is started.
+        const auto mark = m_directory->filePath("started"), program = m_directory->filePath("program");
+        QFile file(program); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("#!/bin/sh\necho x >> " + mark.toUtf8() + "\n"); file.close();
+        QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto starts = [&] { QFile file(mark); return file.open(QIODevice::ReadOnly) ? file.readAll().count('x') : 0; };
+        qputenv("SAMEFOLD_HOME", m_directory->path().toUtf8());
+        show(m_directory->filePath("control"), program);
+        QTRY_COMPARE(starts(), 1);
+        m_fake = std::make_unique<Fake>(m_directory->filePath("control")); m_fake->state = invented();
+        QTRY_VERIFY_WITH_TIMEOUT(m_service->connected(), 8000);
+        m_fake.reset();
+        QTRY_VERIFY_WITH_TIMEOUT(shows("Samefold is stopped."), 8000);
+        QCOMPARE(starts(), 1);
+        picture("stopped");
+        click("Start Samefold");
+        QTRY_COMPARE(starts(), 2);
+        qunsetenv("SAMEFOLD_HOME");
+    }
+
     // Two real services, one of them started by the window itself.
     void withTheRealProgram() {
         QVERIFY2(QFile::exists(PROGRAM), "Run bin/build in the folder above first.");

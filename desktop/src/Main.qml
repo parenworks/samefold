@@ -443,7 +443,8 @@ ApplicationWindow {
             Image { source: "samefold-desktop.svg"; sourceSize.height: 54; Layout.alignment: Qt.AlignHCenter }
             Heading { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: samefold.problem || "Starting Samefold" }
             Quiet { visible: !!samefold.problem; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter
-                text: "Your files are safe. Samefold keeps trying. To see what is wrong, run \"samefold service\" in a terminal." }
+                text: samefold.stopped ? "Your files are safe. Changes will not cross until it is started again." : "Your files are safe. Samefold keeps trying. To see what is wrong, run \"samefold service\" in a terminal." }
+            Primary { visible: samefold.stopped; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 8; text: "Start Samefold"; glyph: "play"; onClicked: samefold.start() }
         }
     }
 

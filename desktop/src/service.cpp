@@ -58,29 +58,35 @@ void Service::reach() {
     if (m_socket.state() == QLocalSocket::UnconnectedState) m_socket.connectToServer(m_path);
 }
 
+void Service::start() {
+    if (m_program.isEmpty()) return;
+    // Under systemd it is started again if it fails, and at each login.
+    m_started = true;
+    const bool own = qEnvironmentVariableIsEmpty("SAMEFOLD_HOME");
+    const auto file = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, "systemd/user/default.target.wants/" + unit);
+    if (own && !file.isEmpty()) QProcess::startDetached("systemctl", {"--user", "start", unit});
+    else {
+        QProcess program;
+        program.setProgram(m_program);
+        program.setArguments({"service"});
+        program.setWorkingDirectory(QDir::homePath());
+        // It outlives this window, so it must not hold on to its output.
+        program.setStandardInputFile(QProcess::nullDevice());
+        program.setStandardOutputFile(QProcess::nullDevice());
+        program.setStandardErrorFile(QProcess::nullDevice());
+        program.startDetached();
+    }
+}
+
 void Service::lost() {
     if (m_retry.isActive()) return;
     const auto waiting = std::exchange(m_waiting, {});
     for (const auto &function : waiting) answer(function, {qjsEngine(this) ? qjsEngine(this)->toScriptValue(QVariantMap{{"error", tr("Samefold stopped.")}}) : QJSValue()});
-    if (!m_started && !m_program.isEmpty()) {
-        // Under systemd it is started again if it fails, and at each login.
-        m_started = true;
-        const bool own = qEnvironmentVariableIsEmpty("SAMEFOLD_HOME");
-        const auto file = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, "systemd/user/default.target.wants/" + unit);
-        if (own && !file.isEmpty()) QProcess::startDetached("systemctl", {"--user", "start", unit});
-        else {
-            QProcess program;
-            program.setProgram(m_program);
-            program.setArguments({"service"});
-            program.setWorkingDirectory(QDir::homePath());
-            // It outlives this window, so it must not hold on to its output.
-            program.setStandardInputFile(QProcess::nullDevice());
-            program.setStandardOutputFile(QProcess::nullDevice());
-            program.setStandardErrorFile(QProcess::nullDevice());
-            program.startDetached();
-        }
-    }
+    // Only when the window opens. Later, someone may have stopped it on purpose, and
+    // systemd itself starts it again after a failure.
+    if (!m_seen && !m_started) start();
     const auto problem = ++m_tries < 12 ? QString()
+        : stopped() ? tr("Samefold is stopped.")
         : m_program.isEmpty() ? tr("The background program is not installed.") : tr("The background program did not start.");
     if (m_connected || problem != m_problem) {
         m_connected = false;
@@ -98,6 +104,7 @@ void Service::receive() {
             emit stateChanged();
             if (!m_connected) {
                 m_connected = true;
+                m_seen = true;
                 m_problem.clear();
                 emit connectedChanged();
             }
