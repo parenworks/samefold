@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Put the committed website on the server. It is tested beside the live one first.
+#
+# Usage: site/deploy [--setup | --rollback] [HOST]
+#   --setup     prepare the account, folders, libraries and service. Safe to repeat
+#   --rollback  switch back to the previous release
+# Caddy is not changed here. Add the block in site/Caddyfile once, by hand.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode=--deploy
+case "${1:-}" in --setup|--rollback) mode=$1; shift ;; esac
+host=${1:-tfs.is}
+fluxion=${FLUXION_ROOT:-../Fluxion}
+pin=a615ea94c9d122849a8c16eb367e3737c69e0199
+base=/opt/samefold-site
+remote=(ssh -o BatchMode=yes "$host")
+dest=
+if [[ $mode == --setup ]]; then
+  "${remote[@]}" 'cat > /etc/systemd/system/samefold-site.service' < site/samefold-site.service
+elif [[ $mode == --deploy ]]; then
+  test -z "$(git status --porcelain)" || { echo "Commit your changes before deploying." >&2; exit 1; }
+  git -C "$fluxion" cat-file -e "$pin^{commit}"
+  rev=$(git rev-parse HEAD)
+  dest=$("${remote[@]}" "mktemp -d $base/releases/${rev:0:12}.XXXXXXXX")
+  [[ $dest =~ ^/opt/samefold-site/releases/[0-9a-f]{12}\.[[:alnum:]]+$ ]]
+  git archive "$rev" site brand LICENSE | gzip | "${remote[@]}" "tar -xzf - -C '$dest'"
+  git -C "$fluxion" archive --prefix=Fluxion/ "$pin" fluxion.asd src client LICENSE | gzip |
+    "${remote[@]}" "tar -xzf - -C '$dest'"
+fi
+
+"${remote[@]}" "bash -seu -- '$mode' '$dest'" <<'REMOTE'
+set -o pipefail
+base=/opt/samefold-site
+mode=$1 dest=$2
+if [[ $mode == --setup ]]; then
+  id samefold-site >/dev/null 2>&1 ||
+    useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin --user-group samefold-site
+  install -d -m 755 "$base" "$base/releases" "$base/deps"
+  cp -rn /opt/kairos-site/deps/. "$base/deps/"
+  systemctl daemon-reload
+  echo "Ready. Next: site/deploy"
+  exit 0
+fi
+exec 9>>"$base/deploy.lock"
+flock -n 9 || { echo "Another deployment is running." >&2; exit 1; }
+link() { ln -s "$1" "$base/.$2.$$"; mv -Tf "$base/.$2.$$" "$base/$2"; }
+as_site=(setpriv --reuid=samefold-site --regid=samefold-site --init-groups)
+ready() {
+  for _ in {1..60}; do
+    if curl -fs --max-time 3 "http://127.0.0.1:$1/" | grep -q 'Every device' &&
+       curl -fs --max-time 3 -o /dev/null "http://127.0.0.1:$1/demo.js" &&
+       curl -fs --max-time 3 -o /dev/null "http://127.0.0.1:$1/samefold.svg"; then return 0; fi
+    sleep .5
+  done
+  return 1
+}
+if [[ $mode == --rollback ]]; then
+  dest=$(readlink "$base/previous")
+else
+  chmod 755 "$dest"
+  cd "$dest/site"
+  install -d -o samefold-site -g samefold-site -m 700 "$base/build"
+  if ! "${as_site[@]}" env HOME="$base/build" XDG_CACHE_HOME="$base/build/cache" FLUXION_ROOT="$dest/Fluxion/" \
+      CL_SOURCE_REGISTRY="$dest/Fluxion/:$base/deps//:" SAMEFOLD_SITE_BUILD="$base/build/server.$$" \
+      sbcl --noinform --no-userinit --non-interactive --load server.lisp > "$dest/build.log" 2>&1; then
+    grep -m 12 -Ei 'unhandled|not found|error:|missing' "$dest/build.log" >&2 || true
+    echo "The build failed. See $dest/build.log on the server." >&2
+    exit 1
+  fi
+  install -o root -g root -m 755 "$base/build/server.$$" server
+  rm -f "$base/build/server.$$"
+fi
+cd "$dest/site"
+test -z "$(ss -H -lnt 'sport = :25318')"
+"${as_site[@]}" env PORT=25318 ./server 9>&- > "$dest/trial.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+ready 25318 || { tail -20 "$dest/trial.log" >&2; echo "The new release did not start." >&2; exit 1; }
+test "$(readlink "/proc/$pid/exe")" = "$dest/site/server"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+old=$(readlink "$base/current" || true)
+link "$dest" current
+if systemctl restart samefold-site && ready 5318; then
+  if [[ -n $old && $old != "$dest" ]]; then link "$old" previous; fi
+  echo "Serving $(basename "$dest")"
+else
+  journalctl -u samefold-site --no-pager -n 15 >&2
+  if [[ -n $old ]]; then link "$old" current; systemctl restart samefold-site; echo "Went back to $(basename "$old")." >&2; fi
+  exit 1
+fi
+REMOTE

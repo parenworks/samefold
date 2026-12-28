@@ -1,4 +1,6 @@
 ;;;; The public page. It loads none of the Samefold program and stores nothing.
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
+;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 (require :asdf)
 (let ((root (truename (or (uiop:getenv "FLUXION_ROOT") "../../Fluxion/"))))
   (push root asdf:*central-registry*)
@@ -14,7 +16,7 @@
   (fx:render-page
    :title "Samefold | Same folder. Every device."
    :head-html "<link rel='icon' href='/icon.png'><link rel='stylesheet' href='/site.css'>
-<meta name='theme-color' content='#fff8f4'>
+<meta name='theme-color' content='#141017'>
 <meta name='description' content='Samefold will keep folders the same on your computers and phones, with no account and no central server. In development.'>
 <meta property='og:title' content='Samefold'>
 <meta property='og:description' content='Same folder. Every device. In development.'>
@@ -23,7 +25,7 @@
 
 (defparameter *assets*
   '(("/mark.svg" "image/svg+xml" "../brand/mark.svg")
-    ("/samefold.svg" "image/svg+xml" "../brand/samefold.svg")
+    ("/samefold.svg" "image/svg+xml" "../brand/samefold-dark.svg")
     ("/icon.png" "image/png" "../brand/icon.png")
     ("/social.png" "image/png" "../brand/social.png")
     ("/site.css" "text/css" "site.css")

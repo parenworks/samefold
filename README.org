@@ -13,6 +13,11 @@ six digits for two people to compare.
 - [[file:PROTOCOL.org][Protocol draft]]
 - [[file:site/][Website source]] and [[file:brand/][brand assets]]
 
+* Licence
+
+AGPL-3.0-or-later. See [[file:LICENSE][LICENSE]]. The Manrope font in =site/fonts/= is under the SIL Open
+Font License.
+
 * Tests
 
 Needs SBCL, Quicklisp and OpenSSL 3 or later. Every test uses throwaway keys and
@@ -39,4 +44,4 @@ To redraw the wordmarks, icon and preview card after changing =brand/mark.svg=:
 uv run --no-project --with fonttools --with brotli --with pillow python brand/render.py
 #+end_src
 
-The Manrope font is under the SIL Open Font License, in =site/fonts/=.
+To publish, run =site/deploy --setup= once for a server, then =site/deploy=.

@@ -1,4 +1,5 @@
 ;;;; device.lisp - a device's own key, and the ID made from it
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 
 (defpackage #:samefold

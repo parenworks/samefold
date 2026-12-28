@@ -1,0 +1,5 @@
+samefold.paren.works {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:5318
+	header X-Content-Type-Options nosniff
+}

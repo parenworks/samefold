@@ -1,4 +1,5 @@
 ;;;; tests.lisp - every connection here is on this machine, with throwaway keys
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 
 (defpackage #:samefold/tests (:use #:cl #:samefold #:fiveam))

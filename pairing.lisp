@@ -1,4 +1,5 @@
 ;;;; pairing.lisp - the code two people compare before approving a device
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 
 ;;; A short code computed from the two keys alone is not safe. Someone in the

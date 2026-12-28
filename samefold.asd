@@ -1,8 +1,10 @@
+;;;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;;;; SPDX-FileCopyrightText: 2026 Glenn Thompson
 
 (asdf:defsystem "samefold"
   :description "Keep folders the same across your own devices, with no central server."
   :author "Glenn Thompson <glenn@paren.works>"
+  :license "AGPL-3.0-or-later"
   :version "0.0.1"
   :depends-on ((:require "sb-posix") "cl+ssl" "usocket" "ironclad")
   :serial t
