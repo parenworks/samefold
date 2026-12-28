@@ -83,6 +83,9 @@
       (refuse 'samefold-error "Give the folder's full path."))
     path))
 
+(defun shared-p (folder)
+  (and (file-status (private (make-instance 'disk :root (folder-root folder)) "record")) t))
+
 (defun share-folder (folder)
   "Prepare FOLDER for sharing. Its files are not changed."
   (let ((disk (make-instance 'disk :root (folder-root folder))))

@@ -7,7 +7,7 @@
   (:export #:octets #:make-device #:open-device #:device-id #:id-string #:parse-id
            #:link #:link-peer #:link-initiator-p #:connect #:accept #:close-link
            #:send-message #:receive-message #:pairing-code
-           #:share-folder #:open-disk #:close-disk #:open-replica #:exchange #:scan #:skipped
+           #:share-folder #:shared-p #:open-disk #:close-disk #:open-replica #:exchange #:scan #:skipped
            #:samefold-error #:folder-missing #:many-deletions #:peer-refused #:bad-message #:pairing-failed))
 (in-package #:samefold)
 
