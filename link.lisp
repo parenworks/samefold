@@ -15,10 +15,12 @@
 (defparameter *message-limit* 60 "Seconds for the rest of a message, or for one to be sent.")
 
 (define-condition too-slow (samefold-error) ())
+(define-condition cut-off (samefold-error) ())
 
 (defmacro within ((seconds) &body body)
   `(handler-case (sb-sys:with-deadline (:seconds ,seconds :override t) ,@body)
-     (sb-sys:deadline-timeout () (refuse 'too-slow "The other device stopped answering."))))
+     (sb-sys:deadline-timeout () (refuse 'too-slow "The other device stopped answering."))
+     ((or cl+ssl::cl+ssl-error stream-error) () (refuse 'cut-off "The connection was lost."))))
 
 ;; TLS still proves that the peer holds the private key for the certificate it
 ;; shows. This only skips the check that a public authority issued it: Samefold
@@ -61,7 +63,9 @@
 APPROVED-P is called with the other device's ID before any message is read or
 sent, and the connection closes unless it returns true."
   (secure (usocket:socket-stream
-           (usocket:socket-connect host port :element-type '(unsigned-byte 8) :timeout 10))
+           (handler-case (usocket:socket-connect host port :element-type '(unsigned-byte 8) :timeout 10)
+             ((or usocket:socket-condition usocket:ns-condition) ()
+               (refuse 'cut-off "No answer from ~A port ~D." host port))))
           device t approved-p))
 
 (defun accept (listener device approved-p)
@@ -89,7 +93,7 @@ sent, and the connection closes unless it returns true."
   "Return the next message's type and content. The length is checked before
 anything is allocated for it."
   (let* ((stream (link-stream link)) (size 0))
-    (flet ((next () (or (read-byte stream nil) (refuse 'bad-message "The connection closed."))))
+    (flet ((next () (or (read-byte stream nil) (refuse 'cut-off "The connection was lost."))))
       (setf size (within (*silence-limit*) (next)))
       (dotimes (i 3) (setf size (+ (ash size 8) (within (*message-limit*) (next)))))
       (unless (<= 1 size *largest-message*)
@@ -97,5 +101,5 @@ anything is allocated for it."
       (within (*message-limit*)
         (let ((type (next)) (content (make-array (1- size) :element-type '(unsigned-byte 8))))
           (unless (= (read-sequence content stream) (1- size))
-            (refuse 'bad-message "The connection closed inside a message."))
+            (refuse 'cut-off "The connection was lost."))
           (values type content))))))
