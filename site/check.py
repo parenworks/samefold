@@ -13,7 +13,8 @@ with sync_playwright() as pw:
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("response", lambda r: errors.append(r.url) if r.status >= 400 else None)
         page.goto(sys.argv[1], wait_until="networkidle")
-        page.on("request", lambda r: errors.append("request: " + r.url))
+        # Pictures further down load as they come near. Nothing else may be asked for.
+        page.on("request", lambda r: None if r.url.endswith(".webp") else errors.append("request: " + r.url))
         desktop, laptop = (page.get_by_label(name, exact=True) for name in ("Desktop", "Laptop"))
         link, said = page.locator("#connection"), page.locator("#said")
 

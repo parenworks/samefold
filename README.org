@@ -2,16 +2,47 @@
 
 Same folder. Every device.
 
-Samefold will keep your folders the same on the computers and phones you choose.
-Files will go straight from one to another, with no account and no central server.
-It is part of [[https://paren.works/][Paren.Works]].
+Samefold keeps your folders the same on the computers you choose. Files go straight from
+one to another, with no account and no central server. It is part of
+[[https://paren.works/][Paren.Works]], and has a [[https://samefold.paren.works/][website]].
 
-*In development. Use it only with files you have another copy of.* It shares folders
-between Linux computers, from a desktop app, a web page or the command line. It has only been
-tried with test files.
+#+attr_html: :alt The Samefold desktop app, with devices, folders and one file that needs a choice
+[[file:site/pictures/app-home.webp]]
+
+*In development. Use it only with files you have another copy of.* It works between Linux
+computers, including Linux inside Windows (WSL), from a desktop app, a web page or the
+command line. It has only been tried with test files. There is no Android, iPhone, Mac or
+Windows program yet.
 
 - [[file:PROTOCOL.org][Protocol draft]]
 - [[file:site/][Website source]] and [[file:brand/][brand assets]]
+
+* What it looks like
+
+If you change a file in two places while they are apart, both versions are kept and you
+choose.
+
+#+attr_html: :alt Two versions of a file side by side, with the lines that differ marked
+[[file:site/pictures/app-versions.webp]]
+
+Each folder has one list of files to leave out, shared by every device. It shows what a
+line would affect before you add it.
+
+#+attr_html: :alt The list of files to leave out, with a switch for each kind
+[[file:site/pictures/app-rules.webp]]
+
+The web page does the same in a browser. It is a [[https://github.com/parenworks/Fluxion][Fluxion]] application.
+
+#+attr_html: :alt The Samefold web page, which looks like the desktop app
+[[file:site/pictures/web-home.webp]]
+
+It fits a phone too, over your own Tailscale network. The phone shows the page of a
+computer that runs Samefold. It does not keep files itself.
+
+#+attr_html: :alt Three screens of the web page on a phone: home, two versions of a file, and recent changes
+[[file:site/pictures/phones.webp]]
+
+The files and devices in these pictures are made up.
 
 * Licence
 
@@ -30,8 +61,6 @@ trial/samefold-trial watch   # keeps them the same until you press Ctrl-C
 
 Put files in either folder. =trial/samefold-trial sync= does it once. Replaced and
 deleted files are kept in =.samefold/kept= inside each folder.
-
-[[file:desktop/share/home.webp]]
 
 * Use it on two computers
 

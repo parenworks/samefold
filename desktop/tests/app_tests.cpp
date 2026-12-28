@@ -75,7 +75,7 @@ QJsonObject invented() {
       'devices': [
         {'id': 'studio', 'name': 'Studio', 'kind': 'desktop', 'address': '', 'last': '192.168.1.24:21520', 'on': true, 'met': true, 'seen': 0, 'way': 'Local network', 'host': '192.168.1.24', 'rate': 41000000, 'waiting': 0, 'trouble': '', 'has': ['notes', 'pictures']},
         {'id': 'shelf', 'name': 'Shelf server', 'kind': 'server', 'address': 'shelf', 'last': '100.90.1.2:21520', 'on': true, 'met': true, 'seen': 0, 'way': 'Tailscale', 'host': '100.90.1.2', 'rate': 0, 'waiting': 0, 'trouble': '', 'has': ['pictures']},
-        {'id': 'phone', 'name': 'Phone', 'kind': 'phone', 'address': '', 'last': '192.168.1.52:21520', 'on': false, 'met': false, 'seen': 1798200000, 'way': '', 'host': '', 'rate': 0, 'waiting': 0, 'trouble': 'No answer from 192.168.1.52 port 21520.', 'has': ['notes']}],
+        {'id': 'phone', 'name': 'Cabin', 'kind': 'laptop', 'address': '', 'last': '192.168.1.52:21520', 'on': false, 'met': false, 'seen': 1798200000, 'way': '', 'host': '', 'rate': 0, 'waiting': 0, 'trouble': 'No answer from 192.168.1.52 port 21520.', 'has': ['notes']}],
       'offers': [], 'conflicts': [{'folder': 'notes', 'name': 'Garden plan.org', 'copies': 1}],
       'removed': [{'folder': 'projects', 'name': 'Old estimate.txt', 'by': 'studio', 'time': 1798440000}, {'folder': 'pictures', 'name': 'Blurred harbour.jpg', 'by': 'me', 'time': 1798200000}],
       'changes': [
@@ -186,7 +186,7 @@ private slots:
     void homeSaysWhatIsHappening() {
         showInvented();
         QVERIFY(shows("Everything is the same, except one file."));
-        QVERIFY(shows("Phone will catch up when it comes back."));
+        QVERIFY(shows("Cabin will catch up when it comes back."));
         QVERIFY(shows("2 of 3 devices connected"));
         picture("home");
         auto state = m_fake->state;
@@ -299,14 +299,14 @@ private slots:
         auto state = invented();
         state["offers"] = QJsonArray{object("{'device': 'phone', 'folder': 'films', 'name': 'Films', 'have': false}")};
         showInvented(state);
-        QVERIFY(shows("The files will come when Phone is back."));
+        QVERIFY(shows("The files will come when Cabin is back."));
         QVERIFY(find(top(), "Add a folder"));
         // The desktop's own chooser cannot be opened in a test, so start from its answer.
         QMetaObject::invokeMethod(m_window, "added", Q_ARG(QString, QString("projects")));
         QTRY_VERIFY(shows("Who should have Projects?"));
         QVERIFY(shows("Waiting for Studio to accept it"));
         picture("who");
-        click("Phone");
+        click("Cabin");
         QTRY_COMPARE(m_fake->last("give")["device"].toString(), "phone");
         auto folders = state["folders"].toArray(); auto projects = folders[2].toObject(); projects["devices"] = QJsonArray{"studio", "phone"}; folders[2] = projects; state["folders"] = folders;
         m_fake->state = state; m_fake->send();
@@ -361,7 +361,7 @@ private slots:
         click("Studio, connected");
         QVERIFY(shows("41 MB/s")); QVERIFY(shows("Local network"));
         picture("device");
-        click("Phone, not connected");
+        click("Cabin, not connected");
         QVERIFY(shows("Changes will wait")); QVERIFY(shows("No answer from"));
         picture("away");
         click("Change address");

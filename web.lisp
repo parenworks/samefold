@@ -293,7 +293,7 @@ nothing in a shared folder can act as part of this page."
 
 (defun web-status (service)
   (let ((web (web-settings service)))
-    (object "on" (and (apps web) t) "wanted" (and (on web) t) "password" (string/= "" (hash web)) "reach" (reach web)
+    (object "on" (and (apps web) t) "wanted" (and (on web) t) "password" (and (string/= "" (hash web)) t) "reach" (reach web)
             "addresses" (items (loop for (address) in (reverse (apps web))
                                      collect (format nil "http://~A:~D/" (if (string= "127.0.0.1" address) "localhost" address)
                                                      (web-port service)))))))

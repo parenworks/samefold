@@ -46,6 +46,11 @@ h3{font-size:1.2rem;letter-spacing:-.02em}
 #said{font-weight:600;color:var(--text)}
 #reset{flex:none}
 .small{font-size:.86rem;margin-top:1rem;color:var(--muted)}
+.look{padding-top:clamp(3.5rem,7vw,6rem)}
+figure{margin:2rem 0 0;min-width:0}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:14px}
+figcaption{font-size:.95rem;margin-top:.7rem}
+.pair{display:grid;grid-template-columns:3.1fr 1fr;gap:0 clamp(1rem,3vw,2rem);align-items:start}
 .band{background:#1c1521;border-block:1px solid var(--line);margin-top:clamp(3.5rem,7vw,6rem);padding-block:clamp(3rem,6vw,5rem)}
 .points{display:grid;grid-template-columns:repeat(3,1fr);gap:2.4rem;margin-top:2.2rem}
 .points p,.split p,.talk p{margin-top:.8rem}
@@ -65,6 +70,7 @@ footer{border-top:1px solid var(--line);font-size:.92rem;color:var(--muted)}
   .between{flex-direction:column}
   .line{width:3px;height:16px}
   .off .line{background:repeating-linear-gradient(#8a7c8c 0 4px,transparent 4px 7px)}
-  .points,.split{grid-template-columns:1fr}
+  .points,.split,.pair{grid-template-columns:1fr}
+  .pair figure:last-child img{max-width:300px}
 }
 @media(prefers-reduced-motion:no-preference){.file{animation:settle .25s ease-out}@keyframes settle{from{transform:translateY(5px)}}}

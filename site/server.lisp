@@ -17,7 +17,7 @@
    :title "Samefold | Same folder. Every device."
    :head-html "<link rel='icon' href='/icon.png'><link rel='stylesheet' href='/site.css'>
 <meta name='theme-color' content='#141017'>
-<meta name='description' content='Samefold will keep folders the same on your computers and phones, with no account and no central server. In development.'>
+<meta name='description' content='Samefold keeps folders the same on your own computers, with no account and no central server. In development.'>
 <meta property='og:title' content='Samefold'>
 <meta property='og:description' content='Same folder. Every device. In development.'>
 <meta property='og:image' content='https://samefold.paren.works/social.png'>"
@@ -28,6 +28,9 @@
     ("/samefold.svg" "image/svg+xml" "../brand/samefold-dark.svg")
     ("/icon.png" "image/png" "../brand/icon.png")
     ("/social.png" "image/png" "../brand/social.png")
+    ("/app-home.webp" "image/webp" "pictures/app-home.webp")
+    ("/app-versions.webp" "image/webp" "pictures/app-versions.webp")
+    ("/phone-home.webp" "image/webp" "pictures/phone-home.webp")
     ("/site.css" "text/css" "site.css")
     ("/demo.js" "application/javascript" "demo.js")
     ("/manrope.woff2" "font/woff2" "fonts/manrope.woff2")))

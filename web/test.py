@@ -104,6 +104,7 @@ def security(a):
     check("ten" in a.ask("web", on=True, password="short")["error"], "a short password")
     status = a.ask("web", on=True, password=PASSWORD)
     check(status["addresses"] == [f"http://localhost:{a.port + 1}/"], status)
+    check(status["password"] is True and status["on"] is True, status)
     listening = subprocess.run(["ss", "-Hlnt", f"sport = :{a.port + 1}"], capture_output=True, text=True).stdout.split("\n")[:-1]
     check(len(listening) == 1 and "127.0.0.1" in listening[0], listening)
     check(PASSWORD not in (a.home / "settings.json").read_text(), "the password is not stored")
