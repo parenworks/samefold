@@ -33,6 +33,7 @@
 (defvar *superseded* nil "Content a person replaced or deleted where they could see it.")
 (defvar *trouble* nil "True while people are active and things can go wrong.")
 (defvar *counter*)
+(defvar *rules-change* nil "True if people change which files are left out.")
 
 (defun chance (percent) (< (random 100 *random*) percent))
 (defun pick (sequence) (elt sequence (random (length sequence) *random*)))
@@ -60,7 +61,8 @@
 
 (defun person-acts (machine)
   (let* ((files (files machine))
-         (visible (loop for name being the hash-keys of files collect name))
+         (visible (remove samefold::*ignore-file* (loop for name being the hash-keys of files collect name)
+                          :test #'string=))
          (name (if (and visible (chance 60)) (pick (sort visible #'string<)) (pick *names*)))
          (old (car (gethash name files))))
     (incf (clock machine) (random 50 *random*))
@@ -68,6 +70,12 @@
     ;; stop of the program is simulated, until the disk has caught up.
     (setf (undo machine) '())
     (when old (setf (gethash (text old) *superseded*) t))
+    (when (and *rules-change* (chance 12))
+      (let ((new (pick '("d.txt" "photos/" "" "*.txt" "!a.txt
+*.txt" "b.*" "# nothing"))))
+        (setf (gethash samefold::*ignore-file* files) (cons (bytes new) (clock machine)))
+        (story "~A: person leaves out ~S" (id machine) new))
+      (return-from person-acts))
     (cond ((and old (chance 30))
            (remhash name files)
            (story "~A: person deletes ~A" (id machine) name))
@@ -90,7 +98,8 @@
      (step-of ,machine ',name)
      ,@body))
 
-(define-step visible-names (m) (sort (loop for name being the hash-keys of (files m) collect name) #'string<))
+(define-step visible-names (m leave-out)
+  (sort (loop for name being the hash-keys of (files m) unless (funcall leave-out name nil) collect name) #'string<))
 (define-step visible-hash (m name)
   (let ((file (gethash name (files m)))) (and file (values (hash-content (car file)) (cdr file) (length (car file))))))
 (define-step visible-content (m name) (car (gethash name (files m))))
@@ -162,6 +171,12 @@
               collect (cons name (text (car file))))
         #'string< :key #'car))
 
+(defun shared (machine)
+  "What is visible and not left out."
+  (let ((rules (samefold::parse-rules (car (gethash samefold::*ignore-file* (files machine))))))
+    (remove-if (lambda (file) (and (string/= (car file) samefold::*ignore-file*) (samefold::left-out-by rules (car file))))
+               (visible machine))))
+
 (defun running (machine)
   (or (replica machine)
       (setf (replica machine)
@@ -191,11 +206,12 @@ While HERE waits for THERE, either may be busy with another device."
         (id machine) (format nil "~A'" (id machine)))
   (clrhash (slot-table machine)))
 
-(defun simulate (seed &key (devices 3) (steps 40) chain)
-  "Run one story. In a CHAIN each device only ever meets its neighbours. Return how many files, conflict copies and stops it had, or
+(defun simulate (seed &key (devices 3) (steps 40) chain rules)
+  "Run one story. In a CHAIN each device only ever meets its neighbours. With RULES,
+people also change which files are left out. Return how many files, conflict copies and stops it had, or
 signal SIMULATION-FAILED."
   (let* ((*random* (sb-ext:seed-random-state seed)) (samefold::*slot-names* (lambda () (format nil "~36R" (random (expt 36 20) *random*))))
-         (*story* '()) (*counter* 0) (*trouble* t) (stops 0)
+         (*story* '()) (*counter* 0) (*rules-change* rules) (*trouble* t) (stops 0)
          (*written* (make-hash-table :test #'equal)) (*superseded* (make-hash-table :test #'equal))
          (machines (loop for i below devices
                          collect (make-instance 'machine :id (string (code-char (+ 65 i)))
@@ -224,18 +240,20 @@ signal SIMULATION-FAILED."
                         (attempt here there))))
       ;; Everyone goes home, and the devices can all reach each other.
       (setf *trouble* nil)
-      (loop repeat (* 4 devices)
+      (loop for round from 1 to (* 4 devices)
             do (dolist (here machines)
                  (dolist (there (others here))
-                   (unless (meet here there) (fail "~A could not finish with ~A" (id here) (id there))))))
-      (let ((shown (visible (first machines))))
+                   ;; Until all have the same list of files to leave out, one may be asked
+                   ;; for a file it no longer looks at.
+                   (unless (or (meet here there) (and rules (<= round (* 2 devices)))) (fail "~A could not finish with ~A" (id here) (id there))))))
+      (let ((shown (shared (first machines))) (anywhere (loop for machine in machines append (visible machine))))
         (dolist (machine (rest machines))
-          (unless (equal shown (visible machine))
-            (fail "devices differ:~%    ~A ~S~%    ~A ~S" (id (first machines)) shown (id machine) (visible machine))))
+          (unless (equal shown (shared machine))
+            (fail "devices differ:~%    ~A ~S~%    ~A ~S" (id (first machines)) shown (id machine) (shared machine))))
         (dolist (machine machines)
           (when (or (plans machine) (plusp (hash-table-count (slot-table machine))))
             (fail "~A has unfinished work" (id machine))))
         (loop for text being the hash-keys of *written*
-              unless (or (gethash text *superseded*) (find text shown :key #'cdr :test #'string=))
+              unless (or (gethash text *superseded*) (find text anywhere :key #'cdr :test #'string=))
                 do (fail "~S was lost. Files: ~S" text shown))
         (values (length shown) (count-if (lambda (file) (search "(conflict " (car file))) shown) stops)))))

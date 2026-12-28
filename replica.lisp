@@ -10,7 +10,9 @@
 
 (in-package #:samefold)
 
-(defgeneric visible-names (store))
+(defgeneric visible-names (store leave-out)
+  (:documentation "The names of the files. LEAVE-OUT is called with the name of each
+file and folder and whether it is a folder. If it returns true, that is passed over."))
 (defgeneric visible-hash (store name) (:documentation "The content's hash, its time and its size, or NIL."))
 (defgeneric visible-content (store name))
 (defgeneric put-slot (store slot content time) (:documentation "Write CONTENT to a private slot."))
@@ -53,7 +55,13 @@ old counts are never mistaken for new ones.")
    (last-number :initform 0 :accessor last-number)
    (by-hash :initform (make-hash-table :test #'equal) :reader by-hash
             :documentation "The names that hold each content.")
-   (positions :initform (make-hash-table :test #'equal) :reader positions)
+   (positions :initform (make-hash-table :test #'equal) :reader positions
+              :documentation "How far each peer's changes were dealt with, for each list of
+files to leave out. A new list means asking for everything once more.")
+   (rules :initform '() :accessor rules)
+   (rules-hash :initform nil :accessor rules-hash)
+   (decided :initform (make-hash-table :test #'equal) :reader decided :documentation "Name to rule, or NIL.")
+   (left-out :initform '() :accessor left-out :documentation "What the last scan passed over, as (NAME . RULE).")
    (owner :initarg :owner :initform "" :reader replica-owner :documentation "This device, as BY names it.")
    (lock :initform (sb-thread:make-mutex :name "folder") :reader replica-lock)
    (broken :initform nil :accessor replica-broken
@@ -122,12 +130,41 @@ device inside this: two devices could then be waiting for each other."
         (tell replica (if hash :changed-here :deleted-here) known))
       known)))
 
+(defun read-rules (replica)
+  "Use the list of files to leave out as it is now."
+  (let ((hash (visible-hash (replica-store replica) *ignore-file*)))
+    (unless (equal hash (rules-hash replica))
+      (let ((content (and hash (visible-content (replica-store replica) *ignore-file*))))
+        (setf (rules replica) (parse-rules content)
+              (rules-hash replica) (and content (hash-content content)))
+        (clrhash (decided replica))))))
+
+(defun left-out-p (replica name)
+  "The rule that leaves the file NAME out, or NIL. The list itself is always shared."
+  (when (and (rules replica) (string/= name *ignore-file*))
+    (multiple-value-bind (rule known) (gethash name (decided replica))
+      (if known rule (setf (gethash name (decided replica)) (left-out-by (rules replica) name))))))
+
+(defun position-key (replica peer) (format nil "~A ~@[~A~]" peer (rules-hash replica)))
+
 (defun scan (replica)
-  "Notice every local change."
-  (let ((names (make-hash-table :test #'equal)))
-    (dolist (name (visible-names (replica-store replica))) (setf (gethash name names) t))
+  "Notice every local change. Files that are left out are not looked at, so they are
+never taken for deleted."
+  (read-rules replica)
+  (let ((names (make-hash-table :test #'equal)) (passed '())
+        (exceptions (some #'rule-keep (rules replica))))
+    (dolist (name (visible-names (replica-store replica)
+                                 (lambda (name folder-p)
+                                   (let ((rule (if folder-p
+                                                   ;; Something inside may have to be kept.
+                                                   (and (not exceptions) (left-out-by (rules replica) name t))
+                                                   (left-out-p replica name))))
+                                     (when rule (push (cons (if folder-p (concatenate 'string name "/") name) rule) passed))
+                                     rule))))
+      (setf (gethash name names) t))
+    (setf (left-out replica) (nreverse passed))
     (loop for name being the hash-keys of (entries replica) using (hash-value entry)
-          when (entry-hash entry) do (setf (gethash name names) t))
+          when (and (entry-hash entry) (not (left-out-p replica name))) do (setf (gethash name names) t))
     (loop for name being the hash-keys of names do (notice replica name))))
 
 ;;; ------------------------------------------------------------ applying a change
@@ -311,7 +348,8 @@ A file that has only moved is not counted: its content is in CHANGES under a new
   (let* ((arriving (let ((hashes (make-hash-table :test #'equal)))
                     (dolist (entry changes hashes)
                       (when (entry-hash entry) (setf (gethash (entry-hash entry) hashes) t)))))
-        (live (loop for entry being the hash-values of (entries replica) count (entry-hash entry)))
+        (live (loop for entry being the hash-values of (entries replica)
+                    count (and (entry-hash entry) (not (left-out-p replica (entry-name entry))))))
         (gone (loop for theirs in changes
                     for mine = (entry-for replica (entry-name theirs))
                     when (and mine (entry-hash mine) (null (entry-hash theirs))
@@ -377,17 +415,31 @@ Those are then fetched with the folder free, and the rules run again."
 (defun pull (replica peer ask fetch &key allow-deletions)
   "Bring in PEER's changes. ASK takes a position and returns entries and the next
 position. The position moves on only when every change has been dealt with."
-  (multiple-value-bind (changes position)
-      (funcall ask (holding (replica) (scan replica) (gethash peer (positions replica))))
-    (dolist (entry changes)
-      (unless (safe-name-p (entry-name entry))
-        (refuse 'bad-message "The other device sent a file name that is not allowed.")))
-    (unless allow-deletions (holding (replica) (check-deletions replica changes)))
-    (let ((complete (null (bring-in replica changes fetch))))
-      (when complete
+  (let ((key nil) (from nil) (same-list nil) (complete t))
+    (holding (replica)
+      (scan replica)
+      (setf key (position-key replica peer) from (gethash key (positions replica))))
+    (multiple-value-bind (changes position) (funcall ask from)
+      (dolist (entry changes)
+        (unless (safe-name-p (entry-name entry))
+          (refuse 'bad-message "The other device sent a file name that is not allowed.")))
+      ;; The list of files to leave out comes first, because it decides about the rest.
+      (let ((list (find *ignore-file* changes :key #'entry-name :test #'string=)))
+        (when list
+          (setf changes (remove list changes))
+          (when (bring-in replica (list list) fetch) (setf complete nil))))
+      (holding (replica)
+        (read-rules replica)
+        ;; FROM belongs to the list as it was then. If this is another one, what came
+        ;; before FROM may have been left out until now, so it has to be asked for again.
+        (setf same-list (equal key (position-key replica peer))
+              changes (remove-if (lambda (entry) (left-out-p replica (entry-name entry))) changes))
+        (unless allow-deletions (check-deletions replica changes)))
+      (when (bring-in replica changes fetch) (setf complete nil))
+      (when (and complete same-list (not (equal position from)))
         (holding (replica)
-          (save-record (replica-store replica) :position (cons peer position))
-          (setf (gethash peer (positions replica)) position)))
+          (save-record (replica-store replica) :position (cons key position))
+          (setf (gethash key (positions replica)) position)))
       complete)))
 
 ;;; ------------------------------------------------------------ what a person asks for here

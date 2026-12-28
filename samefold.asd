@@ -9,7 +9,7 @@
   :depends-on ((:require "sb-posix") "cl+ssl" "usocket" "ironclad")
   :serial t
   :components ((:file "device") (:file "link") (:file "pairing")
-               (:file "rules") (:file "replica")
+               (:file "rules") (:file "ignore") (:file "replica")
                (:file "encoding") (:file "disk") (:file "exchange"))
   :in-order-to ((asdf:test-op (asdf:test-op "samefold/tests"))))
 

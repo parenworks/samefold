@@ -288,7 +288,7 @@
 (defun shown (folder)
   (let ((disk (open-disk (file folder ""))))
     (unwind-protect
-         (loop for name in (samefold::visible-names disk)
+         (loop for name in (samefold::visible-names disk (constantly nil))
                collect (cons name (map 'string #'code-char (samefold::visible-content disk name))))
       (close-disk disk))))
 
@@ -457,3 +457,80 @@
         (is (< (size) 250000) "~D bytes" (size))))
     (is (equal '(t t) (together a b)))
     (is (equal (shown "one") (shown "two")))))
+
+;;; ------------------------------------------------------------ files to leave out
+
+(defun out-p (rules name &optional folder)
+  (and (samefold::left-out-by (samefold::parse-rules (sb-ext:string-to-octets (format nil "~{~A~%~}" rules) :external-format :utf-8))
+                              name folder)
+       t))
+
+(test which-names-a-rule-matches
+  (loop for (rules yes no) in '((("a.txt") ("a.txt" "x/a.txt" "a.txt/inside") ("ba.txt" "a.txt2" "A.txt"))
+                                (("*.tmp") (".tmp" "a.tmp" "x/y/a.b.tmp") ("a.tmpx" "tmp"))
+                                (("?.c") ("a.c" "é.c") (".c" "ab.c"))
+                                (("a*b*c") ("abc" "aXbYc" "abbcc") ("ab" "acb" "abcd"))
+                                (("/a.txt") ("a.txt") ("x/a.txt"))
+                                (("x/*.o") ("x/a.o") ("a.o" "x/y/a.o" "z/x/a.o"))
+                                (("x/**/z") ("x/z" "x/1/z" "x/1/2/z" "x/1/z/file") ("z" "y/z"))
+                                (("**/z") ("z" "a/b/z") ("zz"))
+                                (("build/") ("build/a" "x/build/a") ("build" "x/build"))
+                                (("*.log" "!keep.log") ("a.log") ("keep.log" "x/keep.log"))
+                                (("cache/" "!cache/good/") ("cache/a" "cache/b/c") ("cache/good/a"))
+                                (("# note" "" "  " "\\#x" "\\!y") ("#x" "!y") ("# note" "note" "a"))
+                                (("[a-z]" "a+b" "(c)") ("[a-z]" "a+b" "(c)") ("b"))
+                                (("\\*") ("*") ("a"))
+                                (("*") ("a" "a/b") ()))
+        do (dolist (name yes) (is (out-p rules name) "~S should leave out ~S" rules name))
+           (dolist (name no) (is (not (out-p rules name)) "~S should not leave out ~S" rules name)))
+  (is (out-p '("build/") "build" t))
+  (is (null (samefold::parse-rules nil)))
+  (signals samefold-error (samefold::parse-rules (map 'samefold:octets #'identity '(255 254))))
+  ;; A pattern made to be slow.
+  (is (not (sb-ext:with-timeout 5 (out-p (list (format nil "~{~A~}b" (loop repeat 40 collect "a*"))) (make-string 5000 :initial-element #\a))))))
+
+(test leaving-out-is-not-deleting
+  (with-folders (a b)
+    (put "one" "keep.txt" "k") (put "one" "notes.log" "log") (put "one" "pkg/deep/x.js" "js")
+    (together a b)
+    (put "one" ".samefoldignore" (format nil "*.log~%pkg/~%"))
+    (is (equal '(t t) (together a b)))
+    (is (assoc "notes.log" (shown "two") :test #'equal) "it stays on the other device")
+    (is (assoc "pkg/deep/x.js" (shown "two") :test #'equal))
+    ;; Now each device has its own.
+    (put "one" "notes.log" "one's") (delete-file (file "two" "pkg/deep/x.js")) (put "two" "new.log" "two's")
+    (rounds a b)
+    (is (equal "log" (cdr (assoc "notes.log" (shown "two") :test #'equal))))
+    (is (assoc "pkg/deep/x.js" (shown "one") :test #'equal))
+    (is (not (assoc "new.log" (shown "one") :test #'equal)))
+    ;; Take the rules away, and everything is shared again. The edits were separate.
+    (put "two" "notes.log" "two's too")
+    (put "one" ".samefoldignore" (format nil "# nothing~%"))
+    (rounds a b 3)
+    (is (equal (shown "one") (shown "two")))
+    (is (assoc "new.log" (shown "one") :test #'equal))
+    (is (null (set-difference '("one's" "two's too") (mapcar #'cdr (shown "one")) :test #'equal)))))
+
+(test a-new-device-gets-only-what-is-shared
+  (with-folders (a b)
+    (put "one" ".samefoldignore" "secret/") (put "one" "secret/key" "private")
+    (rounds a b)
+    (is (not (assoc "secret/key" (shown "two") :test #'equal)))
+    (is (assoc ".samefoldignore" (shown "two") :test #'equal))
+    (put "two" "secret/own" "b's") (rounds a b)
+    (is (not (assoc "secret/own" (shown "one") :test #'equal)))))
+
+(test an-unreadable-list-stops-the-folder
+  (with-folders (a b)
+    (together a b)
+    (with-open-file (out (file "one" ".samefoldignore") :direction :output :element-type '(unsigned-byte 8)) (write-sequence '(255 254 0) out))
+    (put "one" "later.txt" "x")
+    (is (typep (first (together a b)) 'samefold-error))
+    (is (not (assoc "later.txt" (shown "two") :test #'equal)))))
+
+(test simulated-people-change-what-is-left-out
+  (let ((stops 0))
+    (loop for seed from 1 to 4000
+          do (incf stops (nth-value 2 (samefold/simulator:simulate seed :devices (+ 2 (mod seed 3)) :steps (+ 6 (mod seed 60))
+                                                                        :chain (evenp (floor seed 3)) :rules t))))
+    (is (< 1000 stops))))

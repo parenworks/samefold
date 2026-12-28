@@ -229,7 +229,7 @@ plugged in, an empty folder must not look like one where everything was deleted.
   (setf (gethash name (skipped disk)) why)
   nil)
 
-(defmethod visible-names ((disk disk))
+(defmethod visible-names ((disk disk) leave-out)
   (unless (file-status (private disk "record"))
     (refuse 'folder-missing "~A has gone. Nothing was changed." (root disk)))
   (clrhash (skipped disk))
@@ -242,6 +242,7 @@ plugged in, an empty folder must not look like one where everything was deleted.
                     (cond ((null status))
                           ((string= name ".samefold"))
                           ((not (safe-name-p name)) (skip disk name "its name cannot be shared"))
+                          ((funcall leave-out name (eq (kind status) :folder)))
                           ((eq (kind status) :folder) (look (concatenate 'string name "/")))
                           ((not (eq (kind status) :file)) (skip disk name "it is not an ordinary file"))
                           ((> (sb-posix:stat-size status) *largest-file*) (skip disk name "it is too large for now"))
