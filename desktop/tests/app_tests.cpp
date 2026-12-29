@@ -211,6 +211,33 @@ private slots:
         picture("silent-device");
     }
 
+    void findingAnyFile() {
+        showInvented();
+        auto state = m_fake->state;
+        auto changes = state["changes"].toArray();
+        changes.prepend(object("{'number': 12, 'folder': 'notes', 'name': 'research', 'what': 'deleted-here', 'by': 'me', 'time': 1798443500, 'count': 12233}"));
+        state["changes"] = changes; m_fake->state = state; m_fake->send();
+        QTRY_VERIFY(shows("12,233 files in research"));
+        picture("batch");
+        m_fake->replies["find"] = object(R"({'files': [{'folder': 'notes', 'name': 'research/SAMEFOLD-ON-VALIS.org', 'by': 'me', 'time': 1790000000}, {'folder': 'notes', 'name': 'Garden plan.org', 'by': 'me', 'time': 1798443700}],
+            'count': 2, 'removed': [{'folder': 'notes', 'name': 'research/old.txt', 'by': 'studio', 'time': 1798440000}], 'removed-count': 12233, 'looking': []})");
+        click("12,233 files in research, Removed on this laptop");
+        QTRY_COMPARE(m_fake->last("find")["text"].toString(), "research/");
+        QTRY_VERIFY(shows("research/SAMEFOLD-ON-VALIS.org")); QVERIFY(shows("Last changed on this laptop")); QVERIFY(shows("Two versions"));
+        QVERIFY(shows("And 12,232 more. Type more of the name.")); QVERIFY(!shows("Harbour at dawn.jpg"));
+        picture("found");
+        click("Removed files");
+        QTRY_VERIFY(!shows("research/SAMEFOLD-ON-VALIS.org")); QVERIFY(shows("research/old.txt"));
+        click("Pictures");
+        QTRY_COMPARE(m_fake->last("find")["folder"].toString(), "pictures");
+        m_fake->replies["find"] = object("{'files': [], 'count': 0, 'removed': [], 'removed-count': 0, 'looking': ['Pictures']}");
+        QTest::keyClick(m_window, Qt::Key_F, Qt::ControlModifier); QTest::keyClick(m_window, Qt::Key_Z);
+        QTRY_VERIFY(shows("Still looking through Pictures.")); QVERIFY(!shows("No file here has that name."));
+        m_fake->replies["find"] = object("{'files': [], 'count': 0, 'removed': [], 'removed-count': 0, 'looking': []}");
+        QTest::keyClick(m_window, Qt::Key_Q);
+        QTRY_VERIFY(shows("No file here has that name."));
+    }
+
     void whatCannotBeShared() {
         showInvented();
         click("Pictures");
@@ -461,6 +488,7 @@ private slots:
 
     void keysAndSearch() {
         showInvented();
+        m_fake->replies["find"] = object("{'files': [{'folder': 'notes', 'name': 'Recipes/Flatbread.org', 'by': 'phone', 'time': 1798200000}], 'count': 1, 'removed': [], 'removed-count': 0, 'looking': []}");
         QTest::keyClick(m_window, Qt::Key_F, Qt::ControlModifier);
         for (auto key : QStringLiteral("flat")) QTest::keyClick(m_window, key.toLatin1());
         QTRY_COMPARE(m_window->property("rows").toList().size(), 1);

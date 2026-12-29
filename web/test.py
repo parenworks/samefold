@@ -324,10 +324,38 @@ def browse(a, b, files, copy):
         page.get_by_role("switch", name="Git's own folders").click()
         until("a group", lambda: ".git/" in (copy / ".samefoldignore").read_text())
 
+        # The file, and the version that was not chosen, which can still be brought back.
         page.locator("#search").press_sequentially("plan")
-        expect(page.locator(".change")).to_have_count(1)
+        expect(page.locator(".change")).to_have_count(2)
+        expect(page.locator(".change").first).to_contain_text("plan.org")
+        expect(page.locator(".change").last).to_contain_text("Removed on")
         page.locator("#search").fill("")
         page.go_back()
+
+        # A large clear-out must not hide what was there before it.
+        (files / "research").mkdir()
+        (files / "research/SAMEFOLD-ON-VALIS.org").write_text("page")
+        (files / "bulk").mkdir()
+        for number in range(260):
+            (files / f"bulk/{number}.txt").write_text(str(number))
+        until("many files", lambda: a.ask("state")["folders"][0]["files"] >= 261)
+        shutil.rmtree(files / "bulk")
+        page.goto(address("/changes"))
+        see("260 files in bulk")
+        see("Removed on this")
+        page.locator("#search").press_sequentially("on valis samefold")
+        expect(page.locator(".change")).to_have_count(1)
+        see("research/SAMEFOLD-ON-VALIS.org")
+        page.locator("#search").fill("")
+        page.get_by_role("button", name="260 files in bulk").first.click()
+        expect(page.locator("#search")).to_have_value("bulk/")
+        see("And 60 more. Type more of the name.")
+        picture("found")
+        page.locator("#search").fill("no such thing")
+        see("No file here has that name.")
+        page.goto(address("/removed"))
+        see("more. Type a name to find one.")
+        page.goto(address("/changes"))
 
         # Names that try to be something else.
         (files / "<img src=x onerror=alert(1)>.txt").write_text("x")

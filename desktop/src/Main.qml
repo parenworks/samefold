@@ -76,6 +76,7 @@ ApplicationWindow {
             else if (asked) visit(asked[0], asked[1])
         }
         if (page === "file" || page === "rules") refreshFile.restart()
+        if (wanted) seek.restart()
     }
     Connections { target: samefold; function onStateChanged() { win.take() } }
 
@@ -104,19 +105,46 @@ ApplicationWindow {
     onFoldersChanged: if ((page === "folder" || page === "rules") && !folders.some(f => f.id === subject)) go("home", "")
     onDevicesChanged: if (page === "device" && !devices.some(d => d.id === subject)) go("home", "")
 
+    readonly property string scope: page === "folder" || page === "rules" ? subject : ""   // the folder the list is about, or all
+    // Files are looked for by the service, which knows them all. The lists sent with the state are only the newest.
+    readonly property string wanted: search.text.trim()
+    property var found: null
+    readonly property bool finding: wanted !== "" && filter !== "conflict"
+    readonly property bool known: found?.text === wanted && found.scope === scope
+    onWantedChanged: seek.restart()
+    onScopeChanged: if (wanted) seek.restart()
+    Timer { id: seek; interval: 100
+        onTriggered: { const text = win.wanted, scope = win.scope
+            if (!text) { win.found = null; return }
+            win.ask("find", {text: text, folder: scope || null}, reply => { delete reply.id; reply.text = text; reply.scope = scope
+                if (text === win.wanted && scope === win.scope && JSON.stringify(reply) !== JSON.stringify(win.found)) win.found = reply }) } }
+
     readonly property var rows: {
         const words = {received: ["received", "Received from"], "changed-here": ["sent", "Changed on"], "deleted-here": ["removed", "Removed on"],
                        deleted: ["removed", "Removed on"]}
         const both = conflicts.map(c => ({folder: c.folder, name: c.name, what: "conflict", text: c.copies > 1 ? (c.copies + 1) + " versions" : "Two versions", time: 0}))
-        const gone = removed.map(r => ({folder: r.folder, name: r.name, what: "removed", text: "Removed on " + deviceName(r.by), time: r.time}))
-            .sort((a, b) => b.time - a.time)
-        const two = new Set(both.map(c => c.folder + "/" + c.name))
-        const rest = changes.filter(c => words[c.what] && !two.has(c.folder + "/" + c.name))
-            .map(c => ({folder: c.folder, name: c.name, what: words[c.what][0], text: words[c.what][1] + " " + deviceName(c.by), time: c.time}))
-        const all = filter === "conflict" ? both : filter === "removed" ? gone : both.concat(rest)
-        const wanted = search.text.toLowerCase()
-        return all.filter(r => ((page !== "folder" && page !== "rules") || r.folder === subject) && r.name.toLowerCase().includes(wanted))
+        const gone = r => ({folder: r.folder, name: r.name, what: "removed", text: "Removed on " + deviceName(r.by), time: r.time})
+        const two = new Map(both.map(c => [c.folder + "/" + c.name, c]))
+        if (finding) {
+            if (!found) return []   // While typing, what was found last stays until the answer comes.
+            return filter === "removed" ? found.removed.map(gone)
+                : found.files.map(f => two.get(f.folder + "/" + f.name) ?? {folder: f.folder, name: f.name, what: "here", text: "Last changed on " + deviceName(f.by), time: f.time})
+                    .concat(found.removed.map(gone))
+        }
+        const rest = changes.filter(c => words[c.what] && (c.count || !two.has(c.folder + "/" + c.name)))
+            .map(c => ({folder: c.folder, name: c.name, what: words[c.what][0], text: words[c.what][1] + " " + deviceName(c.by), time: c.time, count: c.count ?? 0}))
+        const all = filter === "conflict" ? both : filter === "removed" ? removed.map(gone).sort((a, b) => b.time - a.time) : both.concat(rest)
+        return all.filter(r => (!scope || r.folder === scope) && r.name.toLowerCase().includes(wanted.toLowerCase()))
     }
+    // How many the list leaves out.
+    readonly property int more: finding ? (found ? found["removed-count"] - found.removed.length + (filter === "removed" ? 0 : found.count - found.files.length) : 0)
+        : filter === "removed" ? folders.reduce((sum, f) => sum + (!scope || f.id === scope ? f.gone ?? 0 : 0), 0) - rows.length : 0
+    function openRow(row: var): void {
+        if (!row.count) { const kept = filter; openFile(row.folder, row.name); filter = kept }
+        else if (row.name) { search.text = row.name + "/"; search.forceActiveFocus() }
+        else go("folder", row.folder)
+    }
+    function rowName(row: var): string { return row.count ? many(row.count, "file", "files") + (row.name ? " in " + row.name : "") : row.name === ".samefoldignore" ? brief(row.name) : row.name }
 
     function go(where: string, what: string): void {
         page = where; subject = what; file = ""; detail = null; rules = null; listing = false
@@ -363,6 +391,8 @@ ApplicationWindow {
                     onModelChanged: { currentIndex = -1; Qt.callLater(() => contentY = Math.max(originY, Math.min(kept, contentHeight - height))) }
                     Connections { target: win; function onFilterChanged() { changed.kept = 0 } function onPageChanged() { if (win.page !== "file") changed.kept = 0 } }
                     Keys.onReturnPressed: (currentItem as AbstractButton)?.clicked()
+                    footer: Quiet { width: ListView.view.width; visible: win.more > 0; height: visible ? 52 : 0; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                        text: "And " + win.many(win.more, "more.", "more.") + (win.finding ? " Type more of the name." : " Type a name to find one.") }
                     delegate: AbstractButton {
                         id: row
                         required property var modelData
@@ -372,8 +402,8 @@ ApplicationWindow {
                         implicitHeight: 90
                         topPadding: 10; bottomPadding: 10
                         hoverEnabled: true
-                        Accessible.name: modelData.name + ", " + modelData.text
-                        onClicked: { const kept = win.filter; win.openFile(modelData.folder, modelData.name); win.filter = kept }
+                        Accessible.name: win.rowName(modelData) + ", " + modelData.text
+                        onClicked: win.openRow(modelData)
                         background: Rectangle {
                             radius: 7; color: row.current ? win.chosen : row.hovered ? Qt.alpha(win.ink, 0.05) : "transparent"
                             border.color: row.visualFocus || (row.ListView.isCurrentItem && changed.activeFocus) ? win.coral : "transparent"
@@ -383,7 +413,7 @@ ApplicationWindow {
                             spacing: 3
                             RowLayout {
                                 Layout.leftMargin: 8; Layout.rightMargin: 6
-                                Caption { Layout.fillWidth: true; text: row.modelData.name === ".samefoldignore" ? win.brief(row.modelData.name) : row.modelData.name; weight: 600; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
+                                Caption { Layout.fillWidth: true; text: win.rowName(row.modelData); weight: 600; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
                                 Glyph { visible: row.modelData.what === "conflict"; name: "both"; ink: win.gold; size: 17 }
                             }
                             Quiet { Layout.leftMargin: 8; Layout.fillWidth: true; text: row.modelData.text; elide: Text.ElideRight; wrapMode: Text.NoWrap }
@@ -392,7 +422,8 @@ ApplicationWindow {
                         }
                     }
                     Quiet { visible: win.ready && !changed.count; anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 50 } width: 220; horizontalAlignment: Text.AlignHCenter
-                        text: search.text ? "No file here has that name." : win.filter === "conflict" ? "No file has two versions." : win.filter === "removed" ? "No files have been removed." : "Nothing has changed yet." }
+                        text: win.finding && !win.known ? "" : win.finding && win.found.looking.length ? "Not found so far. Still looking through " + win.found.looking.join(" and ") + "."
+                            : win.wanted ? (win.filter === "removed" ? "No removed file has that name." : "No file here has that name.") : win.filter === "conflict" ? "No file has two versions." : win.filter === "removed" ? "No files have been removed." : "Nothing has changed yet." }
                 }
             }
         }

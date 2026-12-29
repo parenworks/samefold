@@ -21,6 +21,8 @@
 
 ;;; ------------------------------------------------------------ what a folder holds
 
+(defparameter *most-shown* 200 "The longest list to send. What is left out is counted, so that nothing is hidden without a word.")
+
 (defun conflicts (replica)
   "Files with more than one version, as (NAME . COPIES)."
   (let ((found (make-hash-table :test #'equal)))
@@ -31,14 +33,14 @@
           collect (cons original (sort copies #'string<)))))
 
 (defun summarise (replica number)
-  (let ((files 0) (bytes 0) (gone '()))
+  (let ((files 0) (bytes 0) (gone '()) (here '()))
     (loop for entry being the hash-values of (entries replica)
           do (cond ((left-out-p replica (entry-name entry)))
                    ((string= *ignore-file* (entry-name entry)))
-                   ((entry-hash entry) (incf files) (incf bytes (entry-size entry)))
+                   ((entry-hash entry) (incf files) (incf bytes (entry-size entry)) (push entry here))
                    (t (push entry gone))))
     (list number files bytes (sort (conflicts replica) #'string< :key #'car)
-          (let ((sorted (sort gone #'> :key #'entry-time))) (subseq sorted 0 (min 200 (length sorted)))))))
+          (sort gone #'> :key #'entry-time) here)))
 
 (defun summary-key (replica) (list (last-number replica) (samefold::rules-hash replica)))
 
@@ -49,7 +51,7 @@
                (sb-thread:grab-mutex (samefold::replica-lock replica) :waitp nil))
       (unwind-protect (setf (summary folder) (summarise replica (summary-key replica)))
         (sb-thread:release-mutex (samefold::replica-lock replica))))
-    (or (summary folder) (list nil 0 0 '() '()))))
+    (or (summary folder) (list nil 0 0 '() '() '()))))
 
 (defun state (service)
   (locked (service)
@@ -59,9 +61,9 @@
        "home" (sb-ext:native-namestring (user-homedir-pathname))
        "paused" (and (paused service) t) "tell" (and (tells service) t)
        "needs" (items (needs service summaries))
-       "folders" (items (loop for (folder nil files bytes) in summaries
+       "folders" (items (loop for (folder nil files bytes nil gone) in summaries
                               collect (object "id" (shared-id folder) "name" (shared-name folder) "path" (shared-path folder)
-                                              "files" files "bytes" bytes "devices" (items (members folder))
+                                              "files" files "bytes" bytes "gone" (length gone) "devices" (items (members folder))
                                               "problem" (or (problem folder) "") "looking" (and (looking folder) (null (summary folder)))
                                               "left" (if (replica folder) (length (left-out (replica folder))) 0)
                                               "skipped" (items (when (disk folder) (skipped-groups (disk folder))))
@@ -84,7 +86,7 @@
                                 nconc (loop for (name . copies) in conflicts
                                             collect (object "folder" (shared-id folder) "name" name "copies" (length copies)))))
        "removed" (items (loop for (folder nil nil nil nil gone) in summaries
-                              nconc (loop for entry in gone
+                              nconc (loop for entry in gone repeat *most-shown*
                                           collect (object "folder" (shared-id folder) "name" (entry-name entry)
                                                           "by" (entry-by entry) "time" (entry-time entry)))))
        "changes" (items (recent-changes service))
@@ -114,15 +116,43 @@
                                       (:special "These only mean something to programs running on this computer.")))))))
 
 (defun recent-changes (service)
-  "The newest change to each file, newest first."
-  (let ((seen (make-hash-table :test #'equal)) (count 0) (changes '()))
-    (loop for (number folder name what by time) in (sb-thread:with-mutex ((events-lock service)) (events service))
-          while (< count 200)
-          unless (or (gethash (cons folder name) seen) (conflict-original name) (null (find-folder service folder)))
-            do (setf (gethash (cons folder name) seen) t)
-               (incf count)
-               (push (object "number" number "folder" folder "name" name "what" what "by" by "time" time) changes))
+  "The newest change to each file, newest first. A large batch is one change with a COUNT,
+and its name is the folder that all its files are in."
+  (let ((seen (make-hash-table :test #'equal)) (shown 0) (changes '()))
+    (loop for (number folder name what by time count) in (gather (sb-thread:with-mutex ((events-lock service)) (events service)))
+          while (< shown *most-shown*)
+          unless (or (null (find-folder service folder)) (and (not count) (or (gethash (cons folder name) seen) (conflict-original name))))
+            do (unless count (setf (gethash (cons folder name) seen) t))
+               (incf shown)
+               (push (object "number" number "folder" folder "name" name "what" what "by" by "time" time "count" (or count 0)) changes))
     (nreverse changes)))
+
+;;; ------------------------------------------------------------ finding a file
+
+(defun find-files (service text only)
+  "Files, in the folder with the ID ONLY or in all, that have every word of TEXT somewhere in
+their name or the folders they are in. Those with it in the name itself come first."
+  (let ((words (remove "" (uiop:split-string (string-downcase text) :separator " ") :test #'string=)) (here '()) (gone '()) (looking '()))
+    (flet ((match (name)
+             (let ((name (string-downcase name)))
+               (when (every (lambda (word) (search word name)) words)
+                 (let ((start (1+ (or (position #\/ name :from-end t) -1))))
+                   (if (every (lambda (word) (search word name :start2 start)) words) 0 1)))))
+           (reply (found)
+             (items (loop for (nil folder entry) in found repeat *most-shown*
+                          collect (object "folder" (shared-id folder) "name" (entry-name entry) "by" (entry-by entry) "time" (entry-time entry))))))
+      (when words
+        (loop for (folder nil nil nil nil removed present)
+                in (locked (service) (loop for folder in (folders service)
+                                           when (or (null only) (string= only (shared-id folder)))
+                                             collect (cons folder (fresh-summary folder))))
+              do (unless (summary folder) (push (shared-name folder) looking))
+                 (dolist (entry present)
+                   (let ((rank (and (not (conflict-original (entry-name entry))) (match (entry-name entry))))) (when rank (push (list rank folder entry) here))))
+                 (dolist (entry removed) (when (match (entry-name entry)) (push (list 0 folder entry) gone)))))
+      (setf here (sort here (lambda (a b) (if (= (first a) (first b)) (string< (entry-name (third a)) (entry-name (third b))) (< (first a) (first b)))))
+            gone (sort gone #'> :key (lambda (one) (entry-time (third one)))))
+      (object "files" (reply here) "count" (length here) "removed" (reply gone) "removed-count" (length gone) "looking" (items (nreverse looking))))))
 
 ;;; ------------------------------------------------------------ comparing versions
 
@@ -223,6 +253,7 @@ REQUEST-TABLE is the request itself."
     reply))
 
 (define-request "state" (service) (state service))
+(define-request "find" (service text (folder :any)) (find-files service text (and (stringp folder) folder)))
 
 ;;; Folders
 

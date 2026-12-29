@@ -227,6 +227,41 @@ answer does not have to wait until both are there.")
 ;;; ------------------------------------------------------------ what happened
 
 (defparameter *events-kept* 1000)
+(defparameter *batch* 20 "This many files changed in the same way, one soon after another, are shown as one line.")
+(defparameter *batch-gap* 60 "The most seconds between two changes of one batch.")
+
+(defun shared-place (a b)
+  "The folder that the places A and B are both in, without its last slash. \"\" is the top."
+  (let ((end (mismatch a b)))
+    (cond ((null end) a)
+          ((and (= end (length a)) (char= #\/ (char b end))) a)
+          ((and (= end (length b)) (char= #\/ (char a end))) b)
+          (t (subseq a 0 (or (position #\/ a :end end :from-end t) 0))))))
+
+(defun gather (events)
+  "EVENTS, newest first, with each large batch as one event: its name is the folder that all
+its files are in, and at the end is how many there were."
+  (let ((open (make-hash-table :test #'equal)) (batches (make-hash-table :test #'eq)))
+    ;; A batch is (OLDEST-TIME COUNT PLACE NAMES).
+    (dolist (event events)
+      (destructuring-bind (number folder name what by time &optional count) event
+        (declare (ignore number))
+        (let* ((place (if count name (subseq name 0 (or (position #\/ name :from-end t) 0))))
+               ;; Only what is in the same folder at the top belongs together.
+               (key (list folder what by (subseq place 0 (position #\/ place)))) (batch (gethash key open)))
+          (unless (and batch (<= (- (first batch) time) *batch-gap*))
+            (setf batch (list time 0 place (make-hash-table :test #'equal)) (gethash key open) batch))
+          (setf (first batch) time (third batch) (shared-place (third batch) place) (gethash event batches) batch)
+          (cond (count (incf (second batch) count))
+                ((not (gethash name (fourth batch))) (setf (gethash name (fourth batch)) t) (incf (second batch)))))))
+    (let ((told (make-hash-table :test #'eq)))
+      (loop for event in events for batch = (gethash event batches)
+            for (number folder nil what by time) = event
+            if (< (second batch) *batch*) collect event
+              else unless (gethash batch told)
+                     collect (progn (setf (gethash batch told) t) (list number folder (third batch) what by time (second batch)))))))
+
+(defun newest (events) (let ((events (gather events))) (subseq events 0 (min *events-kept* (length events)))))
 
 (defun events-file (service) (merge-pathnames "history" (home service)))
 
@@ -238,9 +273,8 @@ answer does not have to wait until both are there.")
       (push event (events service))
       (push event (unsaved-events service))
       (when (zerop (mod (event-number service) *events-kept*))
-        (flet ((newest (list) (subseq list 0 (min *events-kept* (length list)))))
-          (setf (events service) (newest (events service))
-                (unsaved-events service) (newest (unsaved-events service)))))))
+        (setf (events service) (newest (events service))
+              (unsaved-events service) (newest (unsaved-events service))))))
   (note-change service))
 
 (defun save-events (service)
@@ -253,16 +287,17 @@ answer does not have to wait until both are there.")
 
 (defun load-events (service)
   (when (probe-file (events-file service))
-    (let* ((lines (uiop:read-file-lines (events-file service) :external-format '(:utf-8 :replacement #\?)))
-           (last (last lines *events-kept*)))
-      (dolist (line last)
+    (let ((lines (uiop:read-file-lines (events-file service) :external-format '(:utf-8 :replacement #\?))))
+      (dolist (line lines)
         (let ((event (ignore-errors (json:parse line))))
-          (when (and (typep event '(vector * 6)) (stringp (aref event 2)) (integerp (aref event 5)))
+          (when (and (typep event '(or (vector * 6) (vector * 7))) (stringp (aref event 2)) (integerp (aref event 5))
+                     (or (= 6 (length event)) (typep (aref event 6) '(integer 1))))
             (setf (aref event 0) (incf (event-number service)))
             (push (coerce event 'list) (events service)))))
+      (setf (events service) (newest (events service)))
       (when (> (length lines) (* 5 *events-kept*))
         (with-open-file (out (events-file service) :direction :output :if-exists :supersede :external-format :utf-8)
-          (dolist (line last) (write-line line out)))))))
+          (dolist (event (reverse (events service))) (write-line (json:stringify (items event)) out)))))))
 
 ;;; ------------------------------------------------------------ using a folder
 

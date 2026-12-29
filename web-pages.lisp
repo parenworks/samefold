@@ -361,24 +361,32 @@ the rest of the page changes."
 (defparameter *change-words* '(("received" "good" "Received from") ("changed-here" "good" "Changed on")
                                ("deleted-here" "muted" "Removed on") ("deleted" "muted" "Removed on")))
 
+(defun finding-p (which) (and (not (eq which :needs)) (string/= "" (string-trim " " (search-text *page*)))))
+
 (defun rows ()
-  "The files in the list, as (FOLDER NAME TONE TEXT TIME)."
+  "The files in the list, as (FOLDER NAME TONE TEXT TIME COUNT), how many it leaves out, and
+the folders that are still being looked through. COUNT is set for a batch of files."
   (multiple-value-bind (which folder) (showing)
-    (let* ((two (loop for one in (files-part "conflicts" folder)
-                      collect (list (at one "folder") (at one "name") "gold"
-                                    (if (> (at one "copies") 1) (format nil "~D versions" (1+ (at one "copies"))) "Two versions") 0)))
-           (rows (ecase which
-                   (:needs two)
-                   (:removed (sort (loop for one in (files-part "removed" folder)
-                                         collect (list (at one "folder") (at one "name") "muted" (format nil "Removed on ~A" (device-name (at one "by"))) (at one "time")))
-                                   #'> :key #'fifth))
-                   (:all (append two
-                                 (loop for one in (files-part "changes" folder)
-                                       for (tone words) = (rest (assoc (at one "what") *change-words* :test #'string=))
-                                       when (and tone (notany (lambda (row) (and (string= (first row) (at one "folder")) (string= (second row) (at one "name")))) two))
-                                         collect (list (at one "folder") (at one "name") tone (format nil "~A ~A" words (device-name (at one "by"))) (at one "time")))))))
-           (wanted (string-downcase (search-text *page*))))
-      (remove-if-not (lambda (row) (search wanted (string-downcase (second row)))) rows))))
+    (let ((two (loop for one in (files-part "conflicts" folder)
+                     collect (list (at one "folder") (at one "name") "gold"
+                                   (if (> (at one "copies") 1) (format nil "~D versions" (1+ (at one "copies"))) "Two versions") 0))))
+      (flet ((row (one tone words) (list (at one "folder") (at one "name") tone (format nil "~A ~A" words (device-name (at one "by"))) (at one "time")))
+             (two-p (one) (find-if (lambda (row) (and (string= (first row) (at one "folder")) (string= (second row) (at one "name")))) two)))
+        (if (finding-p which)
+            (let* ((found (ask (page-service *page*) "find" "text" (search-text *page*) "folder" (or folder 'null)))
+                   (gone (loop for one in (each found "removed") collect (row one "muted" "Removed on"))) (left (- (at found "removed-count") (length gone))))
+              (if (eq which :removed)
+                  (values gone left (each found "looking"))
+                  (let ((here (loop for one in (each found "files") collect (or (two-p one) (row one "good" "Last changed on")))))
+                    (values (append here gone) (+ left (- (at found "count") (length here))) (each found "looking")))))
+            (ecase which
+              (:needs (let ((wanted (string-downcase (search-text *page*)))) (values (remove-if-not (lambda (row) (search wanted (string-downcase (second row)))) two) 0)))
+              (:removed (let ((gone (sort (loop for one in (files-part "removed" folder) collect (row one "muted" "Removed on")) #'> :key #'fifth)))
+                          (values gone (- (loop for one in (all "folders") when (or (null folder) (string= folder (at one "id"))) sum (at one "gone")) (length gone)))))
+              (:all (values (append two (loop for one in (files-part "changes" folder)
+                                              for (tone words) = (rest (assoc (at one "what") *change-words* :test #'string=)) for batch = (plusp (at one "count"))
+                                              when (and tone (or batch (not (two-p one)))) collect (append (row one tone words) (and batch (list (at one "count"))))))
+                            0))))))))
 
 (defun rail ()
   (let ((kind (kind *page*)) (id (argument *page* "id")))
@@ -414,32 +422,43 @@ the rest of the page changes."
     (:removed "Removed files")
     (:all (or (and folder (the-folder folder) (at (the-folder folder) "name")) "Changes"))))
 
-(defun empty-text (which)
-  (if (string/= "" (search-text *page*))
-      "No file here has that name."
-      (ecase which (:needs "No file has two versions.") (:removed "No files have been removed.") (:all "Nothing has changed yet."))))
+(defun empty-text (which looking)
+  (cond (looking (format nil "Not found so far. Still looking through ~A." (joined looking)))
+        ((string/= "" (string-trim " " (search-text *page*))) (if (eq which :removed) "No removed file has that name." "No file here has that name."))
+        (t (ecase which (:needs "No file has two versions.") (:removed "No files have been removed.") (:all "Nothing has changed yet.")))))
+
+(defun change-line (row from selected)
+  (destructuring-bind (folder name tone text time &optional count) row
+    (flet ((lines (title)
+             (html (:span :class "row" (:span :class "grow cut strong" title)
+                     (when (string= tone "gold") (:span :class "gold" (glyph "both"))))
+                   (:span :class "quiet cut" text)
+                   (:span :class (format nil "mono cut ~A" tone)
+                     (format nil "~@[~A  ~]~A" (and (plusp time) (time-text time)) (or (and (the-folder folder) (at (the-folder folder) "name")) ""))))))
+      (html
+        (:li (cond ((null count) (:a :class "change" :href (file-address folder name from) :aria-current (if (equal selected (list folder name)) "true" "false")
+                                   (lines (if (list-p name) (brief name) name))))
+                   ((string= name "") (:a :class "change" :href (format nil "/folder/~A" folder) (lines (many count "file" "files"))))
+                   (t (:button :type "button" :class "change" :data-on-click (action :search) :attrs (parameters (list "value" (format nil "~A/" name)))
+                        (lines (format nil "~A in ~A" (many count "file" "files") name))))))))))
 
 (defun changes-panel ()
   (multiple-value-bind (which folder) (showing)
-    (let ((rows (rows)) (from (case which (:needs "needs") (:removed "removed"))) (selected (and (member (kind *page*) '(:file :leave-out)) (list (argument *page* "folder") (argument *page* "name")))))
-      (html
-        (:section :class "panel" :aria-label "Changes"
-          (:p :class "name-of cut" (list-name which folder))
-          (:label :class "search" (glyph "search")
-            (:input :type "search" :id "search" :placeholder "Find a file" :aria-label "Find a file" :value (search-text *page*)
-                    :data-on-input (action :search) :data-debounce "120" :attrs (parameters nil)))
-          (if rows
-              (html
-                (:ul :class "changes" :data-scroll (format nil "changes ~A ~A" which folder)
-                  (loop for (folder name tone text time) in rows
-                        do (:li (:a :class "change" :href (file-address folder name from)
-                                    :aria-current (if (equal selected (list folder name)) "true" "false")
-                                    (:span :class "row" (:span :class "grow cut strong" (if (list-p name) (brief name) name))
-                                      (when (string= tone "gold") (:span :class "gold" (glyph "both"))))
-                                    (:span :class "quiet cut" text)
-                                    (:span :class (format nil "mono cut ~A" tone)
-                                      (format nil "~@[~A  ~]~A" (and (plusp time) (time-text time)) (or (and (the-folder folder) (at (the-folder folder) "name")) ""))))))))
-              (html (:p :class "empty" (empty-text which)))))))))
+    (multiple-value-bind (rows more looking) (rows)
+      (let ((from (case which (:needs "needs") (:removed "removed"))) (selected (and (member (kind *page*) '(:file :leave-out)) (list (argument *page* "folder") (argument *page* "name")))))
+        (html
+          (:section :class "panel" :aria-label "Changes"
+            (:p :class "name-of cut" (list-name which folder))
+            (:label :class "search" (glyph "search")
+              (:input :type "search" :id "search" :placeholder "Find a file" :aria-label "Find a file" :value (search-text *page*)
+                      :data-on-input (action :search) :data-debounce "120" :attrs (parameters nil)))
+            (if rows
+                (html
+                  (:ul :class "changes" :data-scroll (format nil "changes ~A ~A" which folder)
+                    (dolist (row rows) (change-line row from selected))
+                    (when (plusp more)
+                      (:li :class "empty" (format nil "And ~:D more. ~:[Type a name to find one.~;Type more of the name.~]" more (finding-p which))))))
+                (html (:p :class "empty" (empty-text which looking))))))))))
 
 (defun waiting () (reduce #'+ (all "devices") :key (lambda (device) (at device "waiting"))))
 

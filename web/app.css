@@ -70,7 +70,7 @@ input:focus{outline:0;border-color:var(--coral)}
 .search svg{position:absolute;left:12px;top:11px;color:var(--muted)}
 .search input{padding-left:40px}
 .changes{flex:1;min-height:0;overflow:auto;list-style:none;display:flex;flex-direction:column;gap:5px;padding-bottom:14px}
-.change{display:block;width:100%;padding:11px 14px;border-radius:7px;border-left:3px solid transparent}
+.change{display:block;font:inherit;color:inherit;text-align:left;background:none;border:0;cursor:pointer;width:100%;padding:11px 14px;border-radius:7px;border-left:3px solid transparent}
 .change:hover{background:var(--wash)}
 .change[aria-current=true]{background:var(--chosen);border-left-color:var(--coral)}
 .change>*{display:block}
