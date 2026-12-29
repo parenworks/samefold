@@ -300,6 +300,16 @@ def browse(a, b, files, copy):
         until("the restored file", lambda: (copy / "harbour.png").exists())
         see("Restored.")
 
+        for number in range(5):
+            os.symlink("/etc/passwd", files / f"link-{number}")
+        page.goto(address("/folder/" + a.ask("state")["folders"][0]["id"]))
+        see("6 items can't be shared")
+        see("Everything else is shared, apart from the files you leave out.")
+        see("6 links")
+        see("And 3 more")
+        picture("cannot")
+        for number in range(5):
+            (files / f"link-{number}").unlink()
         page.goto(address("/folder/" + a.ask("state")["folders"][0]["id"] + "/rules"))
         see("Leaving a file out never deletes it")
         page.locator("#line").press_sequentially("*.png")

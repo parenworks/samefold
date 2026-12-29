@@ -14,7 +14,8 @@
    (record :initform nil :accessor record-stream)
    (hashes :initform (make-hash-table :test #'equal) :reader hashes
            :documentation "Name to (SIZE CHANGED INODE HASH), so unchanged files are read once.")
-   (skipped :initform (make-hash-table :test #'equal) :reader skipped)))
+   (skipped :initform (make-hash-table :test #'equal) :accessor skipped
+            :documentation "What cannot be shared: a name to :LINK, :LARGE, :NAME or :SPECIAL.")))
 
 (defparameter *largest-file* (* 256 1024 1024) "Files are held in memory for now, so larger ones are left alone.")
 
@@ -48,7 +49,8 @@
 
 (defun kind (status)
   (let ((mode (logand (sb-posix:stat-mode status) sb-posix:s-ifmt)))
-    (cond ((= mode sb-posix:s-ifreg) :file) ((= mode sb-posix:s-ifdir) :folder) (t :other))))
+    (cond ((= mode sb-posix:s-ifreg) :file) ((= mode sb-posix:s-ifdir) :folder)
+          ((= mode sb-posix:s-iflnk) :link) (t :special))))
 
 (defun sync-path (path)
   (let ((fd (sb-posix:open path sb-posix:o-rdonly)))
@@ -225,30 +227,27 @@ plugged in, an empty folder must not look like one where everything was deleted.
                     (unless (member name '("." ".." nil) :test #'equal) (funcall function name))))
       (sb-posix:closedir folder))))
 
-(defun skip (disk name why)
-  (setf (gethash name (skipped disk)) why)
-  nil)
-
 (defmethod visible-names ((disk disk) leave-out)
   (unless (file-status (private disk "record"))
     (refuse 'folder-missing "~A has gone. Nothing was changed." (root disk)))
-  (clrhash (skipped disk))
-  (let ((names '()))
-    (labels ((look (prefix)
+  (let ((names '()) (skipped (make-hash-table :test #'equal)))
+    (labels ((skip (name why) (setf (gethash name skipped) why))
+             (look (prefix)
                (map-folder
                 (lambda (part)
                   (let* ((name (concatenate 'string prefix part))
                          (status (file-status (path-of disk name))))
                     (cond ((null status))
                           ((string= name ".samefold"))
-                          ((not (safe-name-p name)) (skip disk name "its name cannot be shared"))
+                          ((not (safe-name-p name)) (skip name :name))
                           ((funcall leave-out name (eq (kind status) :folder)))
                           ((eq (kind status) :folder) (look (concatenate 'string name "/")))
-                          ((not (eq (kind status) :file)) (skip disk name "it is not an ordinary file"))
-                          ((> (sb-posix:stat-size status) *largest-file*) (skip disk name "it is too large for now"))
+                          ((not (eq (kind status) :file)) (skip name (kind status)))
+                          ((> (sb-posix:stat-size status) *largest-file*) (skip name :large))
                           (t (push name names)))))
                 (path-of disk prefix))))
       (look ""))
+    (setf (skipped disk) skipped)
     (sort names #'string<)))
 
 (defun stamp (status)

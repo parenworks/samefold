@@ -12,7 +12,7 @@
   (:use #:cl #:samefold)
   (:local-nicknames (#:json #:com.inuoe.jzon))
   (:import-from #:samefold
-                #:refuse #:random-name #:unix-time #:within #:interrupt-link #:link-host #:welcome #:cut-off
+                #:refuse #:quiet-for #:use-small-packets #:random-name #:unix-time #:within #:interrupt-link #:link-host #:welcome #:cut-off
                 #:folder-broken #:trouble-there #:link-trouble #:changed-since #:deletions #:holding
                 #:send-value #:receive-value #:check-shape #:*moved* #:*progress*
                 #:entries #:entry-for #:entry-name #:entry-hash #:entry-size #:entry-time #:entry-by #:entry-edits
@@ -68,6 +68,8 @@
    (waiting :initform 0 :accessor waiting)
    (common :initform '() :accessor common :documentation "IDs of the folders both sides have.")
    (met :initform nil :accessor met :documentation "True once every folder has been compared.")
+   (busy :initform nil :accessor busy-p :documentation "True during a meeting, when something should be arriving.")
+   (silent :initform nil :accessor silent-p :documentation "True if nothing has arrived for a while during a meeting.")
    (stopped :initform nil :accessor stopped-p)))
 
 (defclass pairing ()
@@ -421,6 +423,7 @@ using it."
     (loop until (stopped-p session)
           do (let ((theirs nil) (side nil) (started (get-internal-real-time)) (moved (bytes-moved session)))
                (unless calling (setf theirs (check-side (receive-value link +round+))))
+               (setf (busy-p session) t)
                (unwind-protect
                     (progn (setf side (our-side service id))
                            (send-value link +round+ (describe-side side))
@@ -429,6 +432,7 @@ using it."
                            (bring-together service session side theirs)
                            (unless (met session) (setf (met session) t) (note-change service)))
                  (loop for (folder) in side do (put-down folder)))
+               (setf (busy-p session) nil)
                (let ((device (find-device service id)))
                  (when device (setf (seen device) (unix-time))))
                (when calling
@@ -653,12 +657,22 @@ Tailscale's. Samefold does not answer calls from the open internet."
                     (setf (next-call device) (+ (unix-time) (wait-time device) (random 3)))
                     (note-change service))))))
 
+(defparameter *silence* 20 "Seconds without a word during a meeting before a person is told.")
+
+(defun notice-silence (service)
+  "A connection can be open while what is sent over it is lost. So look at when something
+last arrived, and do not take being connected as proof."
+  (loop for (nil . session) in (locked (service) (copy-list (sessions service)))
+        for silent = (and (busy-p session) (>= (quiet-for (session-link session)) *silence*))
+        unless (eq silent (silent-p session)) do (setf (silent-p session) silent) (note-change service)))
+
 (defun keep-house (service)
   (loop with cleared = 0 with turns = 0
         while (running-p service)
         do (handler-case
                (progn
                  (call-devices service)
+                 (notice-silence service)
                  (dolist (folder (locked (service) (copy-list (folders service))))
                    (when (and (zerop (users folder)) (>= (unix-time) (+ 5 (scanned folder))))
                      (setf (scanned folder) (unix-time))
@@ -701,6 +715,7 @@ Tailscale's. Samefold does not answer calls from the open internet."
                                                                               :reuse-address t :backlog 16)
                   (usocket:address-in-use-error ()
                     (refuse 'samefold-error "Port ~D is already in use." (port service)))))
+          (use-small-packets (usocket:socket (listener service)))
           (save-settings service)
           (uiop:symbol-call :samefold/control :open-control service)
           (uiop:symbol-call :samefold/web :open-web service))

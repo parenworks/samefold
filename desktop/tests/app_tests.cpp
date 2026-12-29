@@ -70,7 +70,7 @@ QJsonObject invented() {
       'folders': [
         {'id': 'notes', 'name': 'Notes', 'path': '/home/ada/Notes/', 'files': 1284, 'bytes': 38200000, 'devices': ['studio', 'phone'], 'problem': '', 'looking': false, 'left': 0, 'skipped': [], 'held': []},
         {'id': 'pictures', 'name': 'Pictures', 'path': '/home/ada/Pictures/', 'files': 6902, 'bytes': 41200000000, 'devices': ['studio', 'shelf'], 'problem': '', 'looking': false, 'left': 4,
-         'skipped': [{'name': 'shortcut', 'why': 'it is not an ordinary file'}], 'held': []},
+         'skipped': [{'count': 2, 'title': '2 files over 256 MB', 'why': 'Too big for now.', 'names': ['a.qcow2', 'b.qcow2']}, {'count': 59, 'title': '59 links', 'why': 'A link only points elsewhere.', 'names': ['one', 'two', 'three']}], 'held': []},
         {'id': 'projects', 'name': 'Projects', 'path': '/home/ada/Work/Projects/', 'files': 3310, 'bytes': 2100000000, 'devices': ['studio'], 'problem': '', 'looking': false, 'left': 0, 'skipped': [], 'held': []}],
       'devices': [
         {'id': 'studio', 'name': 'Studio', 'kind': 'desktop', 'address': '', 'last': '192.168.1.24:21520', 'on': true, 'met': true, 'seen': 0, 'way': 'Local network', 'host': '192.168.1.24', 'rate': 41000000, 'waiting': 0, 'trouble': '', 'has': ['notes', 'pictures']},
@@ -201,6 +201,24 @@ private slots:
         m_fake->state = state; m_fake->send();
         QTRY_VERIFY(shows("Comparing your files."));
         QVERIFY(!shows("Everything is the same"));
+        studio["met"] = true; studio["silent"] = true; devices[0] = studio; state["devices"] = devices;
+        m_fake->state = state; m_fake->send();
+        QTRY_VERIFY(shows("Studio isn't answering.")); QVERIFY(shows("nothing has come back for a while"));
+        QVERIFY(shows("Not answering")); QVERIFY(!shows("Everything is the same"));
+        picture("silent");
+        click("Studio, not answering");
+        QTRY_VERIFY(shows("Nothing arriving")); QVERIFY(shows("Waiting for it to answer")); QVERIFY(!shows("Has the same files"));
+        picture("silent-device");
+    }
+
+    void whatCannotBeShared() {
+        showInvented();
+        click("Pictures");
+        QTRY_VERIFY(shows("61 items can't be shared")); QVERIFY(shows("Everything else is shared, apart from the files you leave out."));
+        QVERIFY(shows("59 links")); QVERIFY(shows("And 56 more")); QVERIFY(!shows("And 0 more"));
+        picture("cannot");
+        click("Notes");
+        QTRY_VERIFY(!shows("can't be shared"));
     }
 
     void choosingAVersion() {

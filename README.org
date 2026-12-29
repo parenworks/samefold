@@ -114,6 +114,10 @@ desktop ones off, use Settings or =samefold tell-me off=.
 - It listens on TCP port 21520, and only answers calls from home and private networks,
   Tailscale included. A device that has not been approved is only heard while you are
   adding one.
+- Files over 256 MB and links can't be shared yet. Each folder's page lists what stays
+  behind and why, and =samefold status= counts it.
+- Some networks lose large packets without saying so. Samefold keeps its own small, and
+  says that a device is not answering if nothing comes back for 20 seconds while it waits.
 - Replaced and deleted files are kept for 30 days in =.samefold/kept= in each folder.
 - The settings and this device's key are in =~/.local/share/samefold=.
 

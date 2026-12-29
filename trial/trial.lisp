@@ -69,7 +69,7 @@
                                  (exchange link (nth index replicas) :allow-deletions allow-deletions))))
                 (skipped (loop for disk in disks for name in (reverse *names*)
                                nconc (loop for file being the hash-keys of (skipped disk) using (hash-value why)
-                                           collect (format nil "~A/~A: ~A" name file why)))))
+                                           collect (format nil "~A/~A (~(~A~))" name file why)))))
            (let ((problem (or (find-if (lambda (r) (typep r 'many-deletions)) results)
                               (find-if (lambda (r) (typep r 'error)) results))))
              (when problem (say "  Stopped: ~A" problem))

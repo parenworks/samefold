@@ -239,6 +239,45 @@
     (dolist (name '("../x" "/etc/passwd" ".samefold/record"))
       (is (stringp (ask a "file" "folder" (state-of a "folders" 0 "id") "name" name))))))
 
+(defmacro with-setting ((name value) &body body)
+  "NAME has VALUE for a while, in every thread."
+  `(let ((usual ,name)) (unwind-protect (progn (setf ,name ,value) ,@body) (setf ,name usual))))
+
+(test what-cannot-be-shared-is-explained
+  (with-services (a)
+    (put "one" "x.txt" "1") (put "one" "big.bin" "twelve bytes")
+    (dotimes (i 5) (sb-posix:symlink "x.txt" (file "one" (format nil "link-~D" i))))
+    (with-setting (samefold::*largest-file* 10)
+      (ask a "share" "path" (folder-path "one"))
+      (is-soon (= 2 (length (state-of a "folders" 0 "skipped"))))
+      (let ((links (state-of a "folders" 0 "skipped" 1)))
+        (is (equal "5 links" (at "title" links))) (is (= 5 (at "count" links))) (is (= 3 (length (at "names" links)))))
+      (is (= 1 (state-of a "folders" 0 "files"))))))
+
+(test a-connection-that-goes-quiet-is-not-called-fine
+  (with-services (a b)
+    (with-setting (samefold/service::*silence* 2)
+      (introduce a b) (put "one" "x.txt" "1") (share-with a b "one" "two")
+      (is-soon (same-p "one" "two"))
+      (is-soon (eq t (state-of a "devices" 0 "met")))
+      (sleep 4)
+      (is (null (state-of a "devices" 0 "silent")) "being idle is not being silent")
+      ;; While its folder is held, B cannot answer.
+      (sb-thread:with-recursive-lock ((samefold::replica-lock (samefold/service::replica (first (samefold/service::folders b)))))
+        (put "one" "y.txt" "2")
+        (is-soon (eq t (state-of a "devices" 0 "silent")) "it says that nothing arrives")
+        (is (eq t (state-of a "devices" 0 "on"))))
+      (is-soon (null (state-of a "devices" 0 "silent")) "and takes it back")
+      (is-soon (same-p "one" "two")))))
+
+(test packets-are-kept-small-in-both-directions
+  (with-services (a b)
+    (introduce a b)
+    (is-soon (state-of a "devices" 0 "on")) (is-soon (state-of b "devices" 0 "on"))
+    (dolist (service (list a b))
+      (let ((facts (samefold::socket-facts (samefold/service::session-link (cdr (first (samefold/service::sessions service)))))))
+        (is (<= 500 (nth 4 facts) samefold::*packet*) "~A" (nth 4 facts))))))
+
 (test the-control-socket
   (with-services (a)
     (let ((socket (make-instance 'sb-bsd-sockets:local-socket :type :stream)))

@@ -99,7 +99,8 @@ ApplicationWindow {
     readonly property int connected: devices.filter(d => d.on).length
     readonly property int waiting: devices.reduce((sum, d) => sum + d.waiting, 0)
     readonly property int needed: conflicts.length + offers.length + folders.reduce((sum, f) => sum + f.held.length + (f.problem ? 1 : 0), 0)
-    readonly property bool settled: connected > 0 && !waiting && devices.every(d => !d.on || d.met)
+    readonly property var silent: devices.filter(d => d.on && d.silent)
+    readonly property bool settled: connected > 0 && !waiting && !silent.length && devices.every(d => !d.on || d.met)
     onFoldersChanged: if ((page === "folder" || page === "rules") && !folders.some(f => f.id === subject)) go("home", "")
     onDevicesChanged: if (page === "device" && !devices.some(d => d.id === subject)) go("home", "")
 
@@ -173,6 +174,8 @@ ApplicationWindow {
             : Qt.formatDate(at, at.getFullYear() === now.getFullYear() ? "d MMMM" : "d MMMM yyyy")
     }
     function tilde(path: string): string { return home && path.startsWith(home) ? "~/" + path.slice(home.length) : path }
+    readonly property string silence: "It's connected, but nothing has come back for a while. It may be reading a large folder, or the network between you may be losing data."
+    function way(device: var): string { return device.silent ? "Not answering" : device.way }
     function away(device: var): string { return device.seen ? "Last here " + when(device.seen).replace("Yesterday", "yesterday") : "Not connected yet" }
     function tone(what: string): color { return what === "conflict" ? gold : what === "removed" ? muted : good }
     function isPicture(name: string): bool { return /\.(jpe?g|png|webp|gif|bmp|svg)$/i.test(name) }
@@ -308,9 +311,9 @@ ApplicationWindow {
                         RailItem { text: "Add a folder"; glyph: "plus"; onClicked: win.share() }
                         RailHeading { text: "Devices" }
                         Repeater { model: win.devices
-                            RailItem { required property var modelData; text: modelData.name; glyph: modelData.kind; dot: modelData.on ? 1 : 0
+                            RailItem { required property var modelData; text: modelData.name; glyph: modelData.kind; dot: modelData.on && !modelData.silent ? 1 : 0
                                 current: win.page === "device" && win.subject === modelData.id
-                                Accessible.name: modelData.name + (modelData.on ? ", connected" : ", not connected")
+                                Accessible.name: modelData.name + (modelData.silent ? ", not answering" : modelData.on ? ", connected" : ", not connected")
                                 onClicked: win.go("device", modelData.id) } }
                         RailItem { text: "Add a device"; glyph: "plus"; onClicked: adding.start() }
                     }
@@ -514,10 +517,10 @@ ApplicationWindow {
         background: Card { border.color: link.hovered || link.visualFocus ? win.coral : win.edge }
         contentItem: ColumnLayout {
             spacing: 4
-            RowLayout { Glyph { name: link.modelData.kind; ink: link.modelData.on ? win.good : win.muted; size: 25 } Item { Layout.fillWidth: true } Dot { on: link.modelData.on } }
+            RowLayout { Glyph { name: link.modelData.kind; ink: link.modelData.on ? win.good : win.muted; size: 25 } Item { Layout.fillWidth: true } Dot { on: link.modelData.on && !link.modelData.silent } }
             Item { Layout.fillHeight: true }
             Caption { Layout.fillWidth: true; text: link.modelData.name; weight: 600; font.pixelSize: 16; elide: Text.ElideRight; wrapMode: Text.NoWrap }
-            Quiet { Layout.fillWidth: true; text: link.modelData.on ? link.modelData.way : link.modelData.seen ? "Away since " + win.when(link.modelData.seen).replace("Yesterday", "yesterday").replace(/ \d\d:\d\d$/, "") : "Not connected yet"; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+            Quiet { Layout.fillWidth: true; text: link.modelData.on ? win.way(link.modelData) : link.modelData.seen ? "Away since " + win.when(link.modelData.seen).replace("Yesterday", "yesterday").replace(/ \d\d:\d\d$/, "") : "Not connected yet"; elide: Text.ElideRight; wrapMode: Text.NoWrap }
         }
     }
 
@@ -534,6 +537,7 @@ ApplicationWindow {
                     : !win.devices.length ? "Add a device to share with."
                     : win.waiting ? "Bringing in " + win.many(win.waiting, "change.", "changes.")
                     : !win.connected ? "Waiting for your other devices."
+                    : win.silent.length ? win.silent.map(d => d.name).join(" and ") + (win.silent.length > 1 ? " aren't answering." : " isn't answering.")
                     : !win.settled ? "Comparing your files."
                     : win.folders.some(f => f.problem || f.held.length) ? "Something needs you."
                     : win.conflicts.length ? "Everything is the same, except " + win.many(win.conflicts.length, "file.", "files.").replace("1 file", "one file")
@@ -543,6 +547,7 @@ ApplicationWindow {
                     : !win.folders.length ? "Choose one to share, or take one that another device offers."
                     : !win.devices.length ? "Your files stay on this device until you do."
                     : !win.connected ? "You can keep working. Changes will cross when a device comes back."
+                    : win.silent.length && !win.waiting ? win.silence
                     : homely.absent.length ? homely.absent.map(d => d.name).join(" and ") + " will catch up when " + (homely.absent.length > 1 ? "they come back." : "it comes back.")
                     : "All your devices are connected." }
             Item { implicitHeight: 16 }
@@ -638,6 +643,7 @@ ApplicationWindow {
     function sharedText(device: var, folder: var): string {
         return !folder.devices.includes(device.id) ? "Not shared"
             : !device.on ? (device.has.includes(folder.id) ? "Will catch up when it comes back" : "Will be asked when it comes back")
+            : device.silent ? "Waiting for it to answer"
             : !device.has.includes(folder.id) ? (device.met ? "Waiting for " + device.name + " to accept it" : "Comparing") : device.waiting ? "Bringing in changes" : "Has the same files"
     }
     function give(device: string, folder: string, on: bool): void { ask("give", {device: device, folder: folder, on: on}) }
@@ -680,10 +686,14 @@ ApplicationWindow {
                     onFlipped: win.give(modelData.id, win.folder.id, !on) } }
             Quiet { visible: win.devices.length; Layout.topMargin: 16; Layout.fillWidth: true; text: "Turning a device off stops new changes from reaching it. It keeps the files it already has." }
             Outline { visible: !win.devices.length; Layout.topMargin: 10; text: "Add a device"; glyph: "plus"; onClicked: adding.start() }
-            Heading { visible: skips.count; text: "Not shared"; Layout.topMargin: 38; Layout.bottomMargin: 10 }
-            Repeater { id: skips; model: win.folder?.skipped ?? []
-                ColumnLayout { id: leftOut; required property var modelData; Layout.fillWidth: true; Layout.bottomMargin: 10; spacing: 1
-                    Caption { Layout.fillWidth: true; text: leftOut.modelData.name; weight: 600 } Quiet { Layout.fillWidth: true; text: win.capital(leftOut.modelData.why) + "." } } }
+            Heading { visible: skips.count; text: skips.total + (skips.total === 1 ? " item" : " items") + " can't be shared"; Layout.topMargin: 38; Layout.bottomMargin: 6 }
+            Quiet { visible: skips.count; Layout.fillWidth: true; Layout.bottomMargin: 14; text: "Everything else is shared, apart from the files you leave out." }
+            Repeater { id: skips; readonly property int total: model.reduce((sum, group) => sum + group.count, 0); model: win.folder?.skipped ?? []
+                ColumnLayout { id: group; required property var modelData; Layout.fillWidth: true; Layout.bottomMargin: 14; spacing: 2
+                    Caption { Layout.fillWidth: true; text: group.modelData.title; weight: 600 } Quiet { Layout.fillWidth: true; text: group.modelData.why }
+                    Repeater { model: group.modelData.names
+                        Caption { required property string modelData; Layout.fillWidth: true; text: modelData; color: win.muted; font.family: win.mono; font.pixelSize: 13; elide: Text.ElideMiddle; wrapMode: Text.NoWrap } }
+                    Quiet { readonly property int more: group.modelData.count - group.modelData.names.length; visible: more > 0; text: "And " + more + " more" } } }
         }
     }
 
@@ -744,10 +754,10 @@ ApplicationWindow {
         ColumnLayout {
             id: other
             spacing: 0
-            readonly property var device: win.device ?? {name: "", kind: "laptop", on: false, seen: 0, way: "", rate: 0, address: "", last: "", trouble: "", host: ""}
-            Kicker { text: other.device.on ? "Connected" : "Away"; tone: other.device.on ? win.good : win.gold }
+            readonly property var device: win.device ?? {name: "", kind: "laptop", on: false, seen: 0, way: "", rate: 0, address: "", last: "", trouble: "", host: "", silent: false}
+            Kicker { text: other.device.silent ? "Not answering" : other.device.on ? "Connected" : "Away"; tone: other.device.on && !other.device.silent ? win.good : win.gold }
             Title { text: other.device.name; Layout.topMargin: 12; Layout.fillWidth: true }
-            Quiet { text: other.device.on ? "Connected now" : win.away(other.device); font.pixelSize: 16; Layout.topMargin: 8 }
+            Quiet { text: other.device.silent ? win.silence : other.device.on ? "Connected now" : win.away(other.device); font.pixelSize: 16; Layout.topMargin: 8; Layout.fillWidth: true }
             Card {
                 Layout.fillWidth: true; Layout.topMargin: 28; implicitHeight: 132
                 RowLayout {
@@ -756,8 +766,8 @@ ApplicationWindow {
                     Column { spacing: 8; Glyph { name: win.own.kind; ink: win.ink; size: 36; anchors.horizontalCenter: parent.horizontalCenter } Quiet { text: win.capital(win.thisOne) } }
                     Wire {}
                     Column { spacing: 3; Layout.alignment: Qt.AlignVCenter
-                        Caption { text: other.device.on ? other.device.way : "Not connected"; anchors.horizontalCenter: parent.horizontalCenter; weight: 600; color: other.device.on ? win.good : win.muted }
-                        Caption { text: !other.device.on ? "Changes will wait" : other.device.rate > 1000 ? win.size(other.device.rate) + "/s" : "Nothing to move"
+                        Caption { text: other.device.on ? other.device.way : "Not connected"; anchors.horizontalCenter: parent.horizontalCenter; weight: 600; color: other.device.silent ? win.gold : other.device.on ? win.good : win.muted }
+                        Caption { text: !other.device.on ? "Changes will wait" : other.device.silent ? "Nothing arriving" : other.device.rate > 1000 ? win.size(other.device.rate) + "/s" : "Nothing to move"
                             anchors.horizontalCenter: parent.horizontalCenter; color: win.muted; font.family: win.mono; font.pixelSize: 12 } }
                     Wire {}
                     Column { spacing: 8; Glyph { name: other.device.kind; ink: other.device.on ? win.good : win.muted; size: 36; anchors.horizontalCenter: parent.horizontalCenter }

@@ -39,6 +39,40 @@
       (string address)
       (vector (if (= 4 (length address)) (format nil "~{~D~^.~}" (coerce address 'list)) (usocket:host-to-hostname address))))))
 
+;;; Some networks lose large packets and say nothing, most often a private network inside
+;;; another one. Small messages still cross, so a connection opens and then stands still.
+;;; This keeps every packet small, in both directions, for about 1% more to send. It has to
+;;; be set before the connection opens, and USOCKET leaves no other moment for it.
+
+(defparameter *packet* 1100 "The most bytes to put in one packet.")
+(defconstant +tcp+ 6)
+
+(defun use-small-packets (socket)
+  (cffi:with-foreign-object (size :int)
+    (setf (cffi:mem-ref size :int) *packet*)
+    (cffi:foreign-funcall "setsockopt" :int (sb-bsd-sockets:socket-file-descriptor socket) :int +tcp+ :int 2 ; TCP_MAXSEG
+                                       :pointer size :uint 4 :int)))
+
+(defvar *connecting* nil)
+(defmethod sb-bsd-sockets:socket-connect :before ((socket sb-bsd-sockets:inet-socket) &rest where)
+  (declare (ignore where))
+  (when *connecting* (use-small-packets socket)))
+
+(defun socket-facts (link)
+  "What Linux knows about the connection, as numbers, or NIL. See struct tcp_info."
+  (sb-thread:with-mutex ((link-lock link))
+    (when (link-open-p link)
+      (cffi:with-foreign-objects ((facts :uint32 26) (size :uint32))
+        (setf (cffi:mem-ref size :uint32) 104)
+        (when (zerop (cffi:foreign-funcall "getsockopt" :int (sb-bsd-sockets:socket-file-descriptor (usocket:socket (link-socket link)))
+                                                        :int +tcp+ :int 11 :pointer facts :pointer size :int)) ; TCP_INFO
+          (loop for i below 26 collect (cffi:mem-aref facts :uint32 i)))))))
+
+(defun quiet-for (link)
+  "Seconds since anything arrived from the other device, even word that it got something."
+  (let ((facts (socket-facts link)))
+    (if facts (floor (min (nth 13 facts) (nth 14 facts)) 1000) 0)))
+
 (defun secure (whole device initiator-p approved-p &aux (socket (usocket:socket-stream whole)))
   (let ((context (cl+ssl:make-context
                   :min-proto-version cl+ssl::+tls1-3-version+
@@ -72,7 +106,7 @@
   "Connect to HOST:PORT as DEVICE and return a link.
 APPROVED-P is called with the other device's ID before any message is read or
 sent, and the connection closes unless it returns true."
-  (secure (handler-case (usocket:socket-connect host port :element-type '(unsigned-byte 8) :timeout 10)
+  (secure (handler-case (let ((*connecting* t)) (usocket:socket-connect host port :element-type '(unsigned-byte 8) :timeout 10))
             ((or usocket:socket-condition usocket:ns-condition) ()
               (refuse 'cut-off "No answer from ~A port ~D." host port)))
           device t approved-p))

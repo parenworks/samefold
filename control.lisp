@@ -64,7 +64,7 @@
                                               "files" files "bytes" bytes "devices" (items (members folder))
                                               "problem" (or (problem folder) "") "looking" (and (looking folder) (null (summary folder)))
                                               "left" (if (replica folder) (length (left-out (replica folder))) 0)
-                                              "skipped" (items (when (disk folder) (skipped-list (disk folder))))
+                                              "skipped" (items (when (disk folder) (skipped-groups (disk folder))))
                                               "held" (items (loop for (device . entries) in (held folder)
                                                                   collect (object "device" device "count" (length entries)))))))
        "devices" (items (loop for device in (devices service)
@@ -76,6 +76,7 @@
                                               "way" (if session (way (link-host (session-link session))) "")
                                               "host" (or (and session (link-host (session-link session))) "")
                                               "rate" (if session (rate session) 0) "waiting" (if session (waiting session) 0)
+                                              "silent" (and session (silent-p session))
                                               "trouble" (or (and (null session) (trouble device)) ""))))
        "offers" (items (loop for (device id name) in (offers service)
                              collect (object "device" device "folder" id "name" name "have" (and (find-folder service id) t))))
@@ -93,12 +94,24 @@
                                "kind" (pairing-kind pairing) "id" (pairing-id pairing) "problem" (problem pairing))
                        'null))))))
 
-(defun skipped-list (disk)
-  (let ((table (skipped disk)) (list '()))
-    (sb-ext:with-locked-hash-table (table)
-      (loop repeat 100 for name being the hash-keys of table using (hash-value why)
-            do (push (object "name" (plain-name name 200) "why" why) list)))
-    list))
+(defun skipped-groups (disk)
+  "What cannot be shared, a group for each reason, in words for a person."
+  (let ((groups (list (list :large) (list :link) (list :name) (list :special))) (limit (round samefold::*largest-file* (* 1024 1024))))
+    (loop for name being the hash-keys of (skipped disk) using (hash-value why) do (push name (cdr (assoc why groups))))
+    (loop for (why . names) in groups for count = (length names)
+          when names
+            collect (flet ((title (one many) (format nil "~:D ~A" count (if (= count 1) one many))))
+                      (setf names (sort names #'string<))
+                      (object "count" count "names" (items (loop for name in names repeat 3 collect (plain-name name 200)))
+                              "title" (ecase why
+                                        (:large (title (format nil "file over ~D MB" limit) (format nil "files over ~D MB" limit)))
+                                        (:link (title "link" "links")) (:name (title "item with a name that can't be used" "items with names that can't be used"))
+                                        (:special (title "special file" "special files")))
+                              "why" (ecase why
+                                      (:large "Samefold can't share files this big yet.")
+                                      (:link "A link only points to something kept elsewhere, so there is no file here to share.")
+                                      (:name "The name has characters that other computers may not allow. Rename it to share it.")
+                                      (:special "These only mean something to programs running on this computer.")))))))
 
 (defun recent-changes (service)
   "The newest change to each file, newest first."
